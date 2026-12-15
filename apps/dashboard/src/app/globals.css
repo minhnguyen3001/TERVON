@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+/* TERVON palette: dark neutral base, one accent (cyan). Contrast ratios in the README. */
+@theme {
+  --color-bg: #0e1116;
+  --color-surface: #161a21;
+  --color-line: #2b313c;
+  --color-field: #6b7482;
+  --color-fg: #e4e7ec;
+  --color-muted: #a1a9b6;
+  --color-accent: #5cc8d6;
+  --color-danger: #f2878a;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}

@@ -1,0 +1,13 @@
+import type { NextConfig } from "next";
+
+// Server-side only: the browser always calls its own origin and Next proxies /api/v1.
+const apiUrl = (process.env.TERVON_API_URL ?? "http://127.0.0.1:8000").replace(/\/+$/, "");
+
+const nextConfig: NextConfig = {
+  poweredByHeader: false,
+  async rewrites() {
+    return [{ source: "/api/v1/:path*", destination: `${apiUrl}/api/v1/:path*` }];
+  },
+};
+
+export default nextConfig;
