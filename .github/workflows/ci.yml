@@ -13,11 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: "3.12"
-      - run: pip install pytest==9.2.0
-      - run: python -m pytest scripts/test_check_release_age.py
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uv run --project backend --frozen pytest scripts/test_check_release_age.py
 
   backend:
     runs-on: ubuntu-latest
