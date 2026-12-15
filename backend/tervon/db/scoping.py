@@ -6,7 +6,9 @@ from sqlalchemy import Delete, Select, Update
 from tervon.db.base import Base
 
 
-def scoped[S: (Select[Any] | Update | Delete)](stmt: S, model: type[Base], org_id: UUID) -> S:
+def scoped[S: (Select[*tuple[Any, ...]] | Update | Delete)](
+    stmt: S, model: type[Base], org_id: UUID
+) -> S:
     """Restrict a SELECT, UPDATE or DELETE on `model` to rows that belong to `org_id`."""
     column: Any = model.__table__.c.get("org_id")
     if column is None:
