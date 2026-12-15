@@ -49,12 +49,33 @@ export function apiPost<T>(path: string, body: unknown): Promise<T> {
   });
 }
 
+export function apiPostForm<T>(path: string, body: FormData): Promise<T> {
+  return request<T>(path, { method: "POST", body });
+}
+
+const BAD_CHALLENGE = "The demo challenge was invalid. Please try again.";
+const POW_FAILED = "Could not complete the demo session check. Please try again.";
+
+/** Fired on window after a demo session starts, so the shell can drop its sign-in prompt. */
+export const SESSION_EVENT = "tervon:session";
+
 /** Anonymous demo: fetch a challenge, solve its proof-of-work off the UI thread, then
- * post it; the backend answers with the `tervon_session` cookie. */
-export async function startDemoSession(): Promise<void> {
-  const { token, difficulty_bits } = await apiGet<{ token: string; difficulty_bits: number }>(
+ * post it; the backend answers with the `tervon_session` cookie. Aborting stops the solver. */
+export async function startDemoSession(signal?: AbortSignal): Promise<void> {
+  const { token, difficulty_bits: bits } = await apiGet<{ token: unknown; difficulty_bits: unknown }>(
     "/demo/challenge",
   );
-  const nonce = await solvePow(token, difficulty_bits);
+  // Same bounds as the backend's pow_difficulty_bits; anything else is not worth solving.
+  if (typeof token !== "string" || !Number.isInteger(bits) || (bits as number) < 8 || (bits as number) > 28) {
+    throw new ApiError(0, BAD_CHALLENGE);
+  }
+  let nonce: string;
+  try {
+    nonce = await solvePow(token, bits as number, signal);
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new ApiError(0, POW_FAILED);
+  }
   await apiPost("/demo/session", { token, nonce });
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SESSION_EVENT));
 }

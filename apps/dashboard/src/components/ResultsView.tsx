@@ -1,0 +1,185 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import SafeText from "./SafeText";
+
+// Shapes of backend/tervon/api/routes/analyses.py (FindingOut, IndicatorOut, AnalysisOut).
+export type Finding = {
+  id: string;
+  engine: string;
+  engine_version: string;
+  severity: string;
+  category: string;
+  cwe: string | null;
+  prediction: string | null;
+  confidence: number | null;
+  evidence: string;
+  explanation: string;
+  remediation: string;
+  file_path: string | null;
+  line_start: number | null;
+  line_end: number | null;
+};
+
+export type Analysis = {
+  id: string;
+  status: string;
+  progress: number;
+  input_type: string;
+  filename: string | null;
+  created_at: string;
+  error: string | null;
+  findings: Finding[];
+  indicators: { kind: string; value: string }[];
+};
+
+// Backend tervon.limits.SEVERITIES, most severe first.
+const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
+const MAX_ITEMS = 1000; // the API returns at most this many findings / indicators
+
+function label(severity: string): string {
+  return severity.charAt(0) + severity.slice(1).toLowerCase();
+}
+
+function location(f: Finding): string | null {
+  if (!f.file_path) return null;
+  if (f.line_start == null) return f.file_path;
+  const end = f.line_end != null && f.line_end !== f.line_start ? `-${f.line_end}` : "";
+  return `${f.file_path}:${f.line_start}${end}`;
+}
+
+export default function ResultsView({ analysis, onReset }: { analysis: Analysis; onReset: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
+
+  const failed = analysis.status === "failed" || analysis.status === "expired";
+  // Known severities in order, then anything unexpected so no finding is hidden.
+  const order = [...SEVERITIES, ...new Set(analysis.findings.map((f) => f.severity).filter((s) => !SEVERITIES.includes(s)))];
+  const groups = order
+    .map((severity) => ({ severity, items: analysis.findings.filter((f) => f.severity === severity) }))
+    .filter((g) => g.items.length > 0);
+
+  return (
+    <section aria-labelledby="results-heading" className="mt-6 space-y-6">
+      <h2 id="results-heading" ref={heading} tabIndex={-1} className="text-xl font-semibold">
+        Results
+      </h2>
+      <p className="text-sm text-muted">
+        Status: <SafeText value={analysis.status} /> · Input type: <SafeText value={analysis.input_type} />
+        {analysis.filename && (
+          <>
+            {" "}
+            · File: <SafeText value={analysis.filename} />
+          </>
+        )}
+      </p>
+      {failed && (
+        <p role="alert" className="text-danger">
+          <SafeText value={analysis.error ?? "The analysis did not finish."} />
+        </p>
+      )}
+      {!failed && groups.length === 0 && <p>No findings.</p>}
+      {analysis.findings.length >= MAX_ITEMS && (
+        <p className="text-sm text-muted">Only the first {MAX_ITEMS} findings are shown.</p>
+      )}
+      {groups.map(({ severity, items }) => {
+        const title = `${label(severity)} (${items.length})`;
+        const id = `severity-${severity}`;
+        return (
+          <section key={severity} aria-labelledby={id}>
+            <h3 id={id} className="text-lg font-semibold">
+              <SafeText value={title} />
+            </h3>
+            <ul className="mt-2 space-y-3">
+              {items.map((f) => (
+                <li key={f.id}>
+                  <FindingCard finding={f} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+      <section aria-labelledby="indicators-heading">
+        <h3 id="indicators-heading" className="text-lg font-semibold">
+          Indicators ({analysis.indicators.length})
+        </h3>
+        {analysis.indicators.length > 0 && (
+          <table className="mt-2 w-full table-fixed text-left text-sm">
+            <thead className="text-muted">
+              <tr>
+                <th scope="col" className="w-40 py-1">Kind</th>
+                <th scope="col" className="py-1">Value</th>
+              </tr>
+            </thead>
+            <tbody>
+              {analysis.indicators.map((i, n) => (
+                <tr key={n} className="border-t border-line align-top">
+                  <td className="py-1 pr-2 break-words">
+                    <SafeText value={i.kind} />
+                  </td>
+                  <td className="py-1 font-mono break-all">
+                    <SafeText value={i.value} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+      <button type="button" onClick={onReset} className="rounded bg-accent px-3 py-1.5 font-medium text-bg">
+        Analyze another
+      </button>
+    </section>
+  );
+}
+
+function FindingCard({ finding: f }: { finding: Finding }) {
+  const where = location(f);
+  return (
+    <article className="rounded border border-line bg-surface p-4 text-sm">
+      <h4 className="font-medium">
+        <SafeText value={f.category} />
+      </h4>
+      <p className="mt-1 text-muted">
+        <SafeText value={`${f.engine} ${f.engine_version}`} />
+      </p>
+      {where && (
+        <p className="mt-1 font-mono text-muted break-all">
+          <SafeText value={where} />
+        </p>
+      )}
+      <pre className="mt-2 max-h-80 overflow-auto rounded bg-bg p-2 font-mono whitespace-pre-wrap break-words">
+        <SafeText value={f.evidence} max={2000} multiline />
+      </pre>
+      <p className="mt-2 whitespace-pre-wrap">
+        <SafeText value={f.explanation} max={2000} multiline />
+      </p>
+      {f.remediation && (
+        <p className="mt-2 whitespace-pre-wrap">
+          <span className="text-muted">Remediation: </span>
+          <span>
+            <SafeText value={f.remediation} max={2000} multiline />
+          </span>
+        </p>
+      )}
+      <p className="mt-2 text-muted">
+        Confidence:{" "}
+        {f.confidence == null ? (
+          "not a model prediction"
+        ) : (
+          <>
+            {f.confidence}
+            {f.prediction && (
+              <>
+                {" ("}
+                <SafeText value={f.prediction} />
+                {")"}
+              </>
+            )}
+          </>
+        )}
+      </p>
+    </article>
+  );
+}

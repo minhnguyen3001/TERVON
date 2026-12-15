@@ -25,6 +25,12 @@ TERVON_ALLOWED_ORIGINS='["http://localhost:3000"]'
 
 (a JSON list; a bare URL fails to parse).
 
+Live progress uses `EventSource` on `/api/v1/analyses/{id}/events` through the same rewrite.
+`compress: false` in `next.config.ts` keeps `next start` from gzipping that stream (with gzip on,
+every event arrived only when the stream closed). Upload limits shown on /analyze are copied
+from the backend `Settings` defaults into `src/lib/limits.ts`; no endpoint exposes them yet, so
+keep the two in sync.
+
 ## Demo sessions
 
 "Start demo session" / "Try the demo" fetches `/demo/challenge`, finds a nonce such that

@@ -5,6 +5,9 @@ const apiUrl = (process.env.TERVON_API_URL ?? "http://127.0.0.1:8000").replace(/
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Off: `next start` gzips by default, and the backend's event stream says no-store but not
+  // no-transform, so gzip could hold live progress events back until the stream ends.
+  compress: false,
   async rewrites() {
     return [{ source: "/api/v1/:path*", destination: `${apiUrl}/api/v1/:path*` }];
   },

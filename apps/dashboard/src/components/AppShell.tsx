@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, apiGet, startDemoSession } from "@/lib/api";
+import { ApiError, SESSION_EVENT, apiGet, startDemoSession } from "@/lib/api";
 
 // Only pages that exist. Engines get an entry when their page is built.
 const NAV = [
@@ -27,6 +27,13 @@ export default function AppShell({ children }: { children: ReactNode }) {
         if (!(e instanceof ApiError && e.status === 401)) setError(messageOf(e));
       },
     );
+    // A page may start a demo session itself (on a 401): drop the prompt when it does.
+    const onSession = () => {
+      setSession("signed-in");
+      setError(null);
+    };
+    window.addEventListener(SESSION_EVENT, onSession);
+    return () => window.removeEventListener(SESSION_EVENT, onSession);
   }, []);
 
   async function startDemo() {
