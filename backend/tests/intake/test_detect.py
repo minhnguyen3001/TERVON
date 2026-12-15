@@ -47,6 +47,23 @@ def test_pdf_with_leading_junk_is_document() -> None:
     assert detect_input_type(None, b"\n  junk\n%PDF-1.4") is InputType.DOCUMENT
 
 
+def test_email_mentioning_pdf_marker_is_email() -> None:
+    data = b"X-Mailer: %PDF-\nFrom: a\nTo: b\n\n"
+    assert detect_input_type(None, data) is InputType.EMAIL
+
+
+def test_url_containing_pdf_marker_is_url() -> None:
+    assert detect_input_type(None, b"http://a.com/%PDF-") is InputType.URL
+
+
+def test_pdf_with_bom_and_whitespace_prefix_is_document() -> None:
+    assert detect_input_type(None, b"\xef\xbb\xbf \r\n\t%PDF-1.7\n") is InputType.DOCUMENT
+
+
+def test_pdf_with_500_bytes_of_junk_prefix_is_document() -> None:
+    assert detect_input_type("a.txt", b"\x00\x01junk" * 71 + b"%PDF-1.4") is InputType.DOCUMENT
+
+
 def test_pdf_marker_past_1024_bytes_is_file() -> None:
     assert detect_input_type(None, b"a" * 1100 + b"%PDF-1.4") is InputType.FILE
 

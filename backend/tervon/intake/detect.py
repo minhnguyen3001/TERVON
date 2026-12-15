@@ -142,7 +142,7 @@ def _is_url(data: bytes) -> bool:
 def detect_input_type(filename: str | None, data: bytes) -> InputType:
     if data.startswith(_PCAP_MAGICS):
         return InputType.NETWORK_CAPTURE
-    if data.find(b"%PDF-", 0, _PDF_MAX_OFFSET + 5) != -1 or data.startswith(_OLE2_MAGIC):
+    if data.startswith(_OLE2_MAGIC) or data.lstrip(b"\xef\xbb\xbf \t\r\n\x0c").startswith(b"%PDF-"):
         return InputType.DOCUMENT
     names = _zip_names(data)
     if names is not None:
@@ -155,4 +155,7 @@ def detect_input_type(filename: str | None, data: bytes) -> InputType:
         return InputType.EMAIL
     if _is_url(data):
         return InputType.URL
+    # Adobe tolerates junk before the header; last, so emails/URLs that mention it win.
+    if data.find(b"%PDF-", 0, _PDF_MAX_OFFSET + 5) != -1:
+        return InputType.DOCUMENT
     return InputType.FILE
