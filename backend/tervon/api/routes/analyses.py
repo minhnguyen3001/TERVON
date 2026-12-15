@@ -11,7 +11,7 @@ import threading
 import unicodedata
 from asyncio import sleep
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from time import monotonic
 from typing import Annotated, Any, Literal
@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, StrictStr, ValidationError
 from python_multipart.multipart import File, create_form_parser
 from sqlalchemy import case, select
 from sqlalchemy.orm import Session
+from starlette.types import Receive, Scope, Send
 
 from tervon.api.deps import CurrentPrincipal, DbSession, Principal, require_role
 from tervon.api.visitor import enforce_limit
@@ -129,8 +130,12 @@ def _clean_filename(raw: bytes | None) -> str | None:
 async def _read_capped(request: Request, cap: int) -> bytes:
     """The request body, refusing (413) anything over `cap` bytes whatever Content-Length says."""
     declared = request.headers.get("content-length")
-    if declared is not None and (not declared.isdigit() or int(declared) > cap):
-        raise HTTPException(413, _TOO_LARGE)
+    if declared is not None:
+        # isascii: str.isdigit() accepts "²", which int() rejects.
+        if not (declared.isascii() and declared.isdigit()) or len(declared) > 18:
+            raise HTTPException(400, "Invalid Content-Length")
+        if int(declared) > cap:
+            raise HTTPException(413, _TOO_LARGE)
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
@@ -272,7 +277,9 @@ def _start_seq(request: Request, after: int | None) -> int:
     if after is not None:
         return after
     last = request.headers.get("last-event-id", "")
-    return int(last) if last.isdigit() and len(last) < 10 else 0
+    if last.isascii() and last.isdigit() and len(last) <= 18:  # "²" is a digit to isdigit()
+        return int(last)
+    return 0
 
 
 class StreamSlots:
@@ -285,19 +292,48 @@ class StreamSlots:
 
     def acquire(self, key: UUID) -> bool:
         with self._lock:
-            if self._open[key] >= self._per_principal or self.active() >= self._total:
+            if self._open[key] >= self._per_principal or self._open.total() >= self._total:
                 return False
             self._open[key] += 1
             return True
 
-    def release(self, key: UUID) -> None:
-        with self._lock:
-            self._open[key] -= 1
-            if self._open[key] <= 0:
-                del self._open[key]
+    def releaser(self, key: UUID) -> Callable[[], None]:
+        """A release for one acquired slot that is safe to call any number of times."""
+        done = False
+
+        def release() -> None:
+            nonlocal done
+            with self._lock:
+                if done:
+                    return
+                done = True
+                self._open[key] -= 1
+                if self._open[key] <= 0:
+                    del self._open[key]
+
+        return release
 
     def active(self) -> int:
-        return sum(self._open.values())
+        with self._lock:
+            return self._open.total()
+
+
+class SlotStreamingResponse(StreamingResponse):
+    """Releases its stream slot when the ASGI call ends for any reason. The generator's own
+    `finally` is not enough: Starlette sends the response start before first reading the
+    generator, and closing a never-started async generator skips its `finally`."""
+
+    def __init__(
+        self, content: AsyncIterator[str], release: Callable[[], None], **kwargs: Any
+    ) -> None:
+        super().__init__(content, **kwargs)
+        self._release = release
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._release()
 
 
 def _poll(
@@ -344,9 +380,11 @@ async def analysis_events(
     await run_in_threadpool(_open_stream, db, principal, analysis_id)
     settings: Settings = request.app.state.settings
     slots: StreamSlots = request.app.state.sse_slots
+    org_id, last = principal.org_id, _start_seq(request, after)
+    # Last step before handing over: from here SlotStreamingResponse owns the release.
     if not slots.acquire(principal.user_id):
         raise HTTPException(429, "Too many open event streams", headers={"Retry-After": "5"})
-    org_id, last = principal.org_id, _start_seq(request, after)
+    release = slots.releaser(principal.user_id)
 
     async def stream() -> AsyncIterator[str]:
         nonlocal last
@@ -372,8 +410,8 @@ async def analysis_events(
                     yield ": keep-alive\n\n"
                     last_sent = now
                 await sleep(settings.sse_poll_seconds)
-        finally:  # also runs when the client disconnects and the stream is cancelled
-            slots.release(principal.user_id)
+        finally:  # free the slot as soon as the stream ends (the response's release is a no-op)
+            release()
 
     headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
-    return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)
+    return SlotStreamingResponse(stream(), release, media_type="text/event-stream", headers=headers)

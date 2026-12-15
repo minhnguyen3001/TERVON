@@ -6,7 +6,7 @@ import socket
 import tempfile
 import threading
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from httpx import Response
 from sqlalchemy import Engine, func, select, update
 from sqlalchemy.orm import Session
+from starlette.requests import ClientDisconnect
 
 from tervon.core.security import hash_password
 from tervon.db.models import (
@@ -593,10 +594,11 @@ def test_sse_stream_cap_429_and_release_after_finish(owner: TestClient, db_engin
     me = owner.get("/api/v1/auth/me").json()
     held = [slots.acquire(UUID(me["user_id"])) for _ in range(5)]  # default per-principal cap 5
     assert all(held)
+    releases = [slots.releaser(UUID(me["user_id"])) for _ in held]
     r = owner.get(f"{URL}/{analysis_id}/events")
     assert r.status_code == 429 and r.json() == {"detail": "Too many open event streams"}
-    for _ in held:
-        slots.release(UUID(me["user_id"]))
+    for release in releases:
+        release()
     assert owner.get(f"{URL}/{analysis_id}/events").status_code == 200
     assert slots.active() == 0
 
@@ -665,3 +667,193 @@ def test_validation_errors_do_not_echo_input(owner: TestClient) -> None:
 def test_dot_filenames_fall_back_to_no_name(owner: TestClient, name: str) -> None:
     analysis_id = upload(owner, b"data", name).json()["id"]
     assert owner.get(f"{URL}/{analysis_id}").json()["filename"] is None
+
+
+# --- fix round 2: stream slots never leak ---
+
+
+def _raw_request(
+    app: Any, method: str, path: str, cookie: str, headers: list[tuple[bytes, bytes]], body: bytes
+) -> tuple[int, bytes]:
+    """Raw ASGI request: header bytes reach the app exactly as a server would pass them
+    (the TestClient re-encodes header values as UTF-8)."""
+    scope = _scope(path, cookie)
+    scope["method"], scope["headers"] = method, scope["headers"] + headers
+    sent: list[dict[str, Any]] = []
+
+    async def scenario() -> None:
+        first = True
+
+        async def receive() -> dict[str, Any]:
+            nonlocal first
+            if first:
+                first = False
+                return {"type": "http.request", "body": body, "more_body": False}
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            sent.append(message)
+
+        await asyncio.wait_for(app(scope, receive, send), 10)
+
+    asyncio.run(scenario())
+    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+    return status, b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+
+
+@pytest.mark.parametrize(
+    "header",
+    [b"\xb2", b"9" * 100, b"-1", b"\xd9\xa3"],  # superscript 2, Arabic-Indic 3
+)
+def test_odd_last_event_id_never_500_or_leaks_a_slot(
+    owner: TestClient, db_engine: Engine, header: bytes
+) -> None:
+    analysis_id = owner.post(URL, json={"text": "x"}).json()["id"]
+    run_worker(db_engine)
+    app: Any = owner.app
+    status, body = _raw_request(
+        app,
+        "GET",
+        f"{URL}/{analysis_id}/events",
+        owner.cookies["tervon_session"],
+        [(b"last-event-id", header)],
+        b"",
+    )
+    assert status == 200 and b"event: end" in body
+    assert app.state.sse_slots.active() == 0
+
+
+def test_odd_after_param_is_422_without_a_slot(owner: TestClient) -> None:
+    analysis_id = owner.post(URL, json={"text": "x"}).json()["id"]
+    app: Any = owner.app
+    r = owner.get(f"{URL}/{analysis_id}/events", params={"after": "²"})
+    assert r.status_code == 422
+    assert app.state.sse_slots.active() == 0
+
+
+@pytest.mark.parametrize("value", [b"\xb2", b"9" * 40])
+def test_odd_content_length_is_a_fixed_4xx(owner: TestClient, db: Session, value: bytes) -> None:
+    status, body = _raw_request(
+        owner.app,
+        "POST",
+        URL,
+        owner.cookies["tervon_session"],
+        [(b"content-type", b"application/json"), (b"content-length", value)],
+        b'{"text": "x"}',
+    )
+    assert (status, json.loads(body)) in (
+        (400, {"detail": "Invalid Content-Length"}),
+        (413, {"detail": "Upload too large"}),
+    )
+    assert count(db, Analysis) == 0
+
+
+def _stream_scenario(client: TestClient, fail_on_start: bool) -> int:
+    """Open one event stream through the whole app with a client that breaks before the first
+    body chunk (send raises, or the task is cancelled); return the open slot count after."""
+    register(client)
+    analysis_id = client.post(URL, json={"text": "never processed"}).json()["id"]
+    cookie = client.cookies["tervon_session"]
+    app: Any = client.app
+
+    async def scenario() -> None:
+        started = asyncio.Event()
+        first = True
+
+        async def receive() -> dict[str, Any]:
+            nonlocal first
+            if first:
+                first = False
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                if fail_on_start:
+                    raise OSError("client went away")
+                started.set()
+                await asyncio.Event().wait()  # stuck until cancelled
+
+        task = asyncio.create_task(
+            app(_scope(f"{URL}/{analysis_id}/events", cookie), receive, send)
+        )
+        if fail_on_start:
+            with pytest.raises((OSError, ClientDisconnect)):
+                await asyncio.wait_for(task, 5)
+        else:
+            await asyncio.wait_for(started.wait(), 5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(scenario())
+    active: int = app.state.sse_slots.active()
+    return active
+
+
+def test_slot_released_when_response_start_send_fails(make_client: ClientFactory) -> None:
+    assert _stream_scenario(make_client(sse_poll_seconds=30), fail_on_start=True) == 0
+
+
+def test_slot_released_when_cancelled_before_first_chunk(make_client: ClientFactory) -> None:
+    assert _stream_scenario(make_client(sse_poll_seconds=30), fail_on_start=False) == 0
+
+
+def test_stream_slots_never_go_negative() -> None:
+    from tervon.api.routes.analyses import StreamSlots
+
+    slots, key = StreamSlots(1, 1), uuid4()
+    assert slots.acquire(key) and not slots.acquire(key)
+    release = slots.releaser(key)
+    release()
+    release()  # second call is a no-op
+    assert slots.active() == 0
+    assert slots.acquire(key)
+
+
+@pytest.mark.parametrize("fail_on_start", [True, False])
+def test_slot_response_releases_even_if_body_never_starts(fail_on_start: bool) -> None:
+    """Without the app's middleware in front, Starlette sends http.response.start before it
+    first reads the generator; a failure there must still release the slot exactly once."""
+    from tervon.api.routes.analyses import SlotStreamingResponse, StreamSlots
+
+    slots, key = StreamSlots(1, 1), uuid4()
+    assert slots.acquire(key)
+    began: list[bool] = []
+
+    async def body() -> AsyncIterator[str]:
+        began.append(True)
+        yield "x"
+
+    response = SlotStreamingResponse(body(), slots.releaser(key), media_type="text/event-stream")
+
+    async def scenario() -> None:
+        started = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                if fail_on_start:
+                    raise OSError("client went away")
+                started.set()
+                await asyncio.Event().wait()
+
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}}
+        app: Any = response
+        task = asyncio.create_task(app(scope, receive, send))
+        if fail_on_start:
+            with pytest.raises((OSError, ClientDisconnect)):
+                await task
+        else:
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(scenario())
+    assert began == [] and slots.active() == 0
