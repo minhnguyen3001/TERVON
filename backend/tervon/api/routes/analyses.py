@@ -188,20 +188,16 @@ def _classify(filename: str | None, data: bytes, is_url: bool, settings: Setting
     return InputType.URL if is_url else detect_input_type(filename, data)
 
 
-def _store(
-    db: Session, principal: Principal, settings: Settings, content_type: str, body: bytes
+def intake_and_enqueue(
+    db: Session,
+    principal: Principal,
+    settings: Settings,
+    filename: str | None,
+    data: bytes,
+    is_url: bool = False,
 ) -> UUID:
-    """Parse, validate, classify and queue. CPU-bound: runs in the thread pool, never on the
-    event loop."""
-    media_type = content_type.partition(";")[0].strip().lower()
-    filename, is_url = None, False
-    if media_type == "multipart/form-data":
-        filename, data = _parse_multipart(content_type, body)
-    elif media_type == "application/json":
-        is_url, data = _parse_json(body)
-    else:
-        raise HTTPException(415, _BAD_BODY)
-    del body
+    """The one intake path (uploads and samples): size limit, archive check, type detection,
+    queue, audit. CPU-bound: call it from the thread pool, never on the event loop."""
     if not data:
         raise HTTPException(400, "Empty input")
     if len(data) > settings.max_upload_bytes:
@@ -211,6 +207,22 @@ def _store(
     audit(db, principal, "analysis.create", f"analysis:{analysis.id}")
     db.commit()
     return analysis.id
+
+
+def _store(
+    db: Session, principal: Principal, settings: Settings, content_type: str, body: bytes
+) -> UUID:
+    """Parse an upload body, then intake it. Runs in the thread pool."""
+    media_type = content_type.partition(";")[0].strip().lower()
+    filename, is_url = None, False
+    if media_type == "multipart/form-data":
+        filename, data = _parse_multipart(content_type, body)
+    elif media_type == "application/json":
+        is_url, data = _parse_json(body)
+    else:
+        raise HTTPException(415, _BAD_BODY)
+    del body
+    return intake_and_enqueue(db, principal, settings, filename, data, is_url)
 
 
 @router.post("", status_code=202)

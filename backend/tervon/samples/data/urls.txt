@@ -1,0 +1,7 @@
+# SYNTHETIC SAMPLE: invented URLs on reserved example hosts. Not real sites.
+http://login.example.test/account/verify
+https://download.example.invalid/update.exe
+http://www.example.com/index.html
+http://198.51.100.23/admin/login.php
+http://203.0.113.5:8080/payload.bin
+https://promo-prize.example.test/claim?id=0000

@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from tervon.api.csrf import origin_check
-from tervon.api.routes import analyses, api_keys, auth, demo, health
+from tervon.api.routes import analyses, api_keys, auth, demo, health, samples
 from tervon.api.routes.analyses import StreamSlots
 from tervon.core.config import Settings, get_settings
 
@@ -24,7 +24,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sse_slots = StreamSlots(
         settings.max_sse_streams_per_principal, settings.max_sse_streams_total
     )
-    for module in (health, auth, api_keys, demo, analyses):
+    for module in (health, auth, api_keys, demo, analyses, samples):
         app.include_router(module.router, prefix="/api/v1")
     # Added first so it runs inside security_headers and its 403 gets the headers too.
     app.middleware("http")(origin_check)

@@ -1,0 +1,34 @@
+[
+  {
+    "id": "phishing-email",
+    "title": "Phishing-style email",
+    "description": "A synthetic email with urgent wording and a deceptive link, written for demonstration. Every name and host is invented.",
+    "input_type": "email",
+    "filename": "phishing.eml",
+    "synthetic": true
+  },
+  {
+    "id": "url-list",
+    "title": "List of suspicious-looking URLs",
+    "description": "A synthetic list of URLs on reserved example hosts plus two documentation-range IP addresses. None of them is a real site.",
+    "input_type": "file",
+    "filename": "urls.txt",
+    "synthetic": true
+  },
+  {
+    "id": "fake-repository",
+    "title": "Tiny repository with a fake credential",
+    "description": "A synthetic zip of three small files with a hard-coded credential that is fake and obviously invalid.",
+    "input_type": "repository",
+    "filename": "repo.zip",
+    "synthetic": true
+  },
+  {
+    "id": "network-capture",
+    "title": "Small network capture",
+    "description": "A synthetic generated capture of two packets between documentation-range addresses. It is not real traffic.",
+    "input_type": "network_capture",
+    "filename": "capture.pcap",
+    "synthetic": true
+  }
+]
