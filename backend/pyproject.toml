@@ -4,8 +4,11 @@ version = "0.1.0"
 description = "TERVON: Unified AI Cybersecurity Intelligence Platform"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic==1.20.1",
     "fastapi==0.165.0",
+    "psycopg[binary]==3.3.9",
     "pydantic-settings==2.16.3",
+    "sqlalchemy==2.1.9",
 ]
 
 [dependency-groups]
@@ -32,6 +35,10 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+# backend/alembic/ (migrations dir) would otherwise make the alembic package look first-party.
+known-third-party = ["alembic"]
 
 [tool.mypy]
 strict = true

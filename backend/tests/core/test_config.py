@@ -1,8 +1,13 @@
+import os
+
 from tervon.core.config import Settings, get_settings
 
 
-def test_settings_defaults_match_spec() -> None:
-    s = Settings()
+def test_settings_defaults_match_spec(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # Ignore a developer's .env and TERVON_* shell vars so only code defaults are checked.
+    for name in [n for n in os.environ if n.startswith("TERVON_")]:
+        monkeypatch.delenv(name)
+    s = Settings(_env_file=None)
     assert s.demo_ttl_seconds == 3600
     assert s.max_upload_bytes == 10_000_000
     assert s.max_archive_files == 1000
