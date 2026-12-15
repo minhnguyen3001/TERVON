@@ -1,10 +1,11 @@
-from datetime import UTC, datetime
+from collections.abc import Callable
 from uuid import UUID
 
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import delete, func, inspect, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from tervon.db.base import Base
@@ -23,44 +24,10 @@ from tervon.db.models import (
 )
 from tervon.db.scoping import scoped
 
+SeedOrg = Callable[..., Organization]
+
 ORG_TABLES = [User, AuthSession, ApiKey, Analysis, AnalysisPayload, AnalysisEvent]
 ORG_TABLES += [Finding, Indicator, AuditLog]
-
-
-def _seed_org(db: Session) -> Organization:
-    """One org with a row in every org-owned table."""
-    org = Organization(kind="standard")
-    db.add(org)
-    db.flush()
-    user = User(org_id=org.id, email=f"{org.id}@example.test", role="owner")
-    db.add(user)
-    db.flush()
-    analysis = Analysis(org_id=org.id, input_type="email", filename="a.eml")
-    db.add(analysis)
-    db.flush()
-    db.add_all(
-        [
-            AuthSession(token_hash=f"t-{org.id}", user_id=user.id, expires_at=datetime.now(UTC)),
-            ApiKey(org_id=org.id, user_id=user.id, prefix="tv_abc", key_hash=f"k-{org.id}"),
-            AnalysisPayload(analysis_id=analysis.id, data=b"untrusted"),
-            AnalysisEvent(analysis_id=analysis.id, seq=1, message="queued", progress=0),
-            Finding(
-                org_id=org.id,
-                analysis_id=analysis.id,
-                category="indicator-inventory",
-                severity="INFO",
-                evidence="e",
-                explanation="x",
-                remediation="r",
-                engine="indicator_inventory",
-                engine_version="0.1.0",
-            ),
-            Indicator(org_id=org.id, analysis_id=analysis.id, kind="domain", value="a.test"),
-            AuditLog(org_id=org.id, user_id=user.id, action="analysis.create", target="x"),
-        ]
-    )
-    db.commit()
-    return org
 
 
 def test_migration_creates_all_tables(db: Session) -> None:
@@ -77,8 +44,33 @@ def test_migration_downgrade_removes_all_tables(db: Session, alembic_run) -> Non
     assert set(inspect(db.connection()).get_table_names()) == {"alembic_version"}
 
 
-def test_delete_org_cascades_everything(db: Session) -> None:
-    doomed, kept = _seed_org(db), _seed_org(db)
+def test_demo_org_requires_expiry(db: Session) -> None:
+    db.add(Organization(kind="demo"))
+    with pytest.raises(IntegrityError, match="ck_organization_demo_expires"):
+        db.flush()
+
+
+def test_migration_0002_indexes_and_downgrade(db: Session, alembic_run) -> None:  # type: ignore[no-untyped-def]
+    def indexed(table: str) -> set[str]:
+        return {i["name"] or "" for i in inspect(db.connection()).get_indexes(table)}
+
+    expected = {
+        "organization": "ix_organization_expires_at",
+        "auth_session": "ix_auth_session_expires_at",
+        "rate_limit": "ix_rate_limit_window_start",
+    }
+    for table, name in expected.items():
+        assert name in indexed(table)
+    db.close()
+    alembic_run("downgrade", "0001")
+    for table, name in expected.items():
+        assert name not in indexed(table)
+    db.add(Organization(kind="demo"))  # the CHECK constraint is gone again
+    db.commit()
+
+
+def test_delete_org_cascades_everything(db: Session, seed_org: SeedOrg) -> None:
+    doomed, kept = seed_org(db), seed_org(db)
     db.delete(db.get(Organization, doomed.id))
     db.commit()
     for model in ORG_TABLES:
@@ -87,8 +79,8 @@ def test_delete_org_cascades_everything(db: Session) -> None:
     assert db.scalar(select(Analysis.org_id)) == kept.id
 
 
-def test_scoped_hides_other_org_rows(db: Session) -> None:
-    mine, theirs = _seed_org(db), _seed_org(db)
+def test_scoped_hides_other_org_rows(db: Session, seed_org: SeedOrg) -> None:
+    mine, theirs = seed_org(db), seed_org(db)
     for model in (User, ApiKey, Analysis, Finding, Indicator, AuditLog):
         org_ids: list[UUID] = list(db.scalars(scoped(select(model.org_id), model, mine.id)))
         assert org_ids == [mine.id], model.__name__
@@ -107,16 +99,16 @@ def test_audit_log_has_no_content_column(db: Session) -> None:
     assert cols["action"]["type"].length <= 64
 
 
-def test_scoped_update_only_touches_own_org(db: Session) -> None:
-    mine, theirs = _seed_org(db), _seed_org(db)
+def test_scoped_update_only_touches_own_org(db: Session, seed_org: SeedOrg) -> None:
+    mine, theirs = seed_org(db), seed_org(db)
     db.execute(scoped(update(ApiKey).values(prefix="changed"), ApiKey, mine.id))
     db.commit()
     assert db.scalar(select(ApiKey.prefix).where(ApiKey.org_id == mine.id)) == "changed"
     assert db.scalar(select(ApiKey.prefix).where(ApiKey.org_id == theirs.id)) == "tv_abc"
 
 
-def test_scoped_delete_only_touches_own_org(db: Session) -> None:
-    mine, theirs = _seed_org(db), _seed_org(db)
+def test_scoped_delete_only_touches_own_org(db: Session, seed_org: SeedOrg) -> None:
+    mine, theirs = seed_org(db), seed_org(db)
     db.execute(scoped(delete(ApiKey), ApiKey, mine.id))
     db.commit()
     assert list(db.scalars(select(ApiKey.org_id))) == [theirs.id]

@@ -1,0 +1,77 @@
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import Session
+
+import tervon.workers.purge as purge_mod
+from tervon.db.models import (
+    Analysis,
+    AnalysisEvent,
+    AnalysisPayload,
+    ApiKey,
+    AuditLog,
+    AuthSession,
+    Finding,
+    Indicator,
+    Organization,
+    RateLimit,
+    User,
+)
+from tervon.workers.purge import purge_expired
+
+ORG_TABLES = [User, AuthSession, ApiKey, Analysis, AnalysisPayload, AnalysisEvent]
+ORG_TABLES += [Finding, Indicator, AuditLog]
+SeedOrg = Callable[..., Organization]
+
+
+def _count(db: Session, model: type) -> int:
+    return db.scalar(select(func.count()).select_from(model)) or 0
+
+
+def test_purge_removes_expired_org_and_all_rows(db: Session, seed_org: SeedOrg) -> None:
+    now = datetime.now(UTC)
+    doomed_id = seed_org(db, "demo", now - timedelta(minutes=1)).id
+    kept = seed_org(db)
+    assert purge_expired(db, now) == 1
+    assert db.get(Organization, doomed_id) is None
+    for model in ORG_TABLES:
+        assert _count(db, model) == 1, model.__name__
+    assert db.scalar(select(Analysis.org_id)) == kept.id
+
+
+def test_purge_keeps_unexpired_org(db: Session, seed_org: SeedOrg) -> None:
+    now = datetime.now(UTC)
+    org = seed_org(db, "demo", now + timedelta(minutes=30))
+    assert purge_expired(db, now) == 0
+    assert db.get(Organization, org.id) is not None
+    for model in ORG_TABLES:
+        assert _count(db, model) == 1, model.__name__
+
+
+def test_purge_drops_stale_sessions_and_rate_windows(db: Session, seed_org: SeedOrg) -> None:
+    now = datetime.now(UTC)
+    seed_org(db)  # standard org: its session is still valid
+    user_id = db.scalar(select(User.id))
+    db.add(AuthSession(token_hash="stale", user_id=user_id, expires_at=now - timedelta(seconds=1)))
+    old, recent = now - timedelta(hours=3), now - timedelta(minutes=30)
+    db.add_all([RateLimit(key_hash="k", window_start=w, count=1) for w in (old, recent)])
+    db.commit()
+    assert purge_expired(db, now) == 0
+    assert list(db.scalars(select(AuthSession.token_hash))) != ["stale"]
+    assert _count(db, AuthSession) == 1
+    assert list(db.scalars(select(RateLimit.window_start))) == [recent]
+
+
+def test_purge_cli_prints_count(
+    db_engine: Engine,
+    db: Session,
+    seed_org: SeedOrg,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed_org(db, "demo", datetime.now(UTC) - timedelta(minutes=1))
+    monkeypatch.setattr(purge_mod, "get_engine", lambda: db_engine)
+    purge_mod.main()
+    assert capsys.readouterr().out.strip() == "1"

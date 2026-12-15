@@ -120,7 +120,9 @@ def test_session_cookie_flags(make_client) -> None:  # type: ignore[no-untyped-d
     assert {"httponly", "samesite=lax", "path=/", "max-age=86400"} <= set(flags)
     assert "secure" not in flags
 
-    header = register(make_client(cookie_secure=True), "b@example.test").headers["set-cookie"]
+    header = register(
+        make_client(cookie_secure=True, server_secret="s" * 32), "b@example.test"
+    ).headers["set-cookie"]
     assert "secure" in [f.strip().lower() for f in header.split(";")]
 
 

@@ -1,7 +1,11 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Public placeholder: fine for local dev, refused when cookie_secure (production) is on.
+DEV_SERVER_SECRET = "dev-only-insecure-server-secret"
 
 
 class Settings(BaseSettings):
@@ -9,6 +13,8 @@ class Settings(BaseSettings):
 
     # Local-dev default only; real credentials come from the environment.
     database_url: str = "postgresql+psycopg://tervon:change-me@localhost:5432/tervon"
+    # Keys the proof-of-work token HMAC and the daily visitor IP hash.
+    server_secret: str = DEV_SERVER_SECRET
     session_ttl_seconds: int = 86_400
     # True in production (HTTPS): the session cookie gets the Secure flag.
     cookie_secure: bool = False
@@ -18,7 +24,23 @@ class Settings(BaseSettings):
     max_archive_uncompressed_bytes: int = 50_000_000
     analysis_timeout_seconds: int = 30
     hourly_analysis_limit: int = 20
+    auth_attempt_limit_per_hour: int = 30
+    register_limit_per_hour: int = 5
+    demo_session_limit_per_hour: int = 10
+    # Argon2 hashes allowed at once per process (each uses ~64 MiB).
+    max_concurrent_hashes: int = Field(default=2, ge=1)
+    # Reverse proxies in front of the API; 0 = trust only the socket peer address.
+    trusted_proxy_count: int = Field(default=0, ge=0)
+    # Extra browser origins (e.g. "https://app.example.com") allowed to send writes.
+    allowed_origins: list[str] = []
+    pow_difficulty_bits: int = Field(default=16, ge=8, le=28)
     isolation_mode: Literal["strict", "none"] = "strict"
+
+    @model_validator(mode="after")
+    def _refuse_dev_secret_in_production(self) -> Self:
+        if self.cookie_secure and self.server_secret == DEV_SERVER_SECRET:
+            raise ValueError("set TERVON_SERVER_SECRET to a random value in production")
+        return self
 
 
 @lru_cache

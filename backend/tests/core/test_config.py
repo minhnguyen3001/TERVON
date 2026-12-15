@@ -1,6 +1,9 @@
 import os
 
-from tervon.core.config import Settings, get_settings
+import pytest
+from pydantic import ValidationError
+
+from tervon.core.config import DEV_SERVER_SECRET, Settings, get_settings
 
 
 def test_settings_defaults_match_spec(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -15,6 +18,13 @@ def test_settings_defaults_match_spec(monkeypatch) -> None:  # type: ignore[no-u
     assert s.analysis_timeout_seconds == 30
     assert s.hourly_analysis_limit == 20
     assert s.isolation_mode == "strict"
+    assert s.auth_attempt_limit_per_hour == 30
+    assert s.register_limit_per_hour == 5
+    assert s.demo_session_limit_per_hour == 10
+    assert s.max_concurrent_hashes == 2
+    assert s.trusted_proxy_count == 0
+    assert s.allowed_origins == []
+    assert s.pow_difficulty_bits == 16
 
 
 def test_settings_read_tervon_env_prefix(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -24,3 +34,17 @@ def test_settings_read_tervon_env_prefix(monkeypatch) -> None:  # type: ignore[n
 
 def test_get_settings_is_cached() -> None:
     assert get_settings() is get_settings()
+
+
+def test_dev_server_secret_refused_in_production(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.delenv("TERVON_SERVER_SECRET", raising=False)
+    assert Settings(_env_file=None).server_secret == DEV_SERVER_SECRET
+    with pytest.raises(ValidationError, match="TERVON_SERVER_SECRET"):
+        Settings(_env_file=None, cookie_secure=True)
+    assert Settings(_env_file=None, cookie_secure=True, server_secret="s" * 32).cookie_secure
+
+
+@pytest.mark.parametrize("bits", [7, 29])
+def test_pow_difficulty_out_of_range_refused(bits: int) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, pow_difficulty_bits=bits)

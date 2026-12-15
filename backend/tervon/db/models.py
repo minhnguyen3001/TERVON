@@ -40,9 +40,12 @@ def _created_at() -> Mapped[datetime]:
 
 class Organization(UUIDPk, Base):
     __tablename__ = "organization"
+    __table_args__ = (
+        CheckConstraint("kind <> 'demo' OR expires_at IS NOT NULL", name="demo_expires"),
+    )
 
     kind: Mapped[str] = mapped_column(_choice("org_kind", ORG_KINDS), default="standard")
-    expires_at: Mapped[datetime | None]
+    expires_at: Mapped[datetime | None] = mapped_column(index=True)
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -64,7 +67,7 @@ class AuthSession(UUIDPk, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("user_account.id", ondelete="CASCADE"), index=True
     )
-    expires_at: Mapped[datetime]
+    expires_at: Mapped[datetime] = mapped_column(index=True)
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -172,5 +175,5 @@ class RateLimit(UUIDPk, Base):
     __table_args__ = (UniqueConstraint("key_hash", "window_start"),)
 
     key_hash: Mapped[str] = mapped_column(String(128))
-    window_start: Mapped[datetime]
+    window_start: Mapped[datetime] = mapped_column(index=True)
     count: Mapped[int] = mapped_column(default=0)
