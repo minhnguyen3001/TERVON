@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install pytest==9.2.0
+      - run: python -m pytest scripts/test_check_release_age.py
+
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: tervon
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: tervon
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tervon"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TERVON_DATABASE_URL: postgresql+psycopg://tervon:ci-only-password@localhost:5432/tervon
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run mypy tervon
+      - run: uv run pytest
+
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Detect dashboard
+        id: detect
+        run: |
+          if [ -f apps/dashboard/package.json ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "apps/dashboard not created yet, skipping"; fi
+      - if: steps.detect.outputs.present == 'true'
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: apps/dashboard/package-lock.json
+      - if: steps.detect.outputs.present == 'true'
+        working-directory: apps/dashboard
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
