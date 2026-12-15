@@ -82,9 +82,9 @@ export default function ResultsView({ analysis, onReset }: { analysis: Analysis;
       {analysis.findings.length >= MAX_ITEMS && (
         <p className="text-sm text-muted">Only the first {MAX_ITEMS} findings are shown.</p>
       )}
-      {groups.map(({ severity, items }) => {
+      {groups.map(({ severity, items }, n) => {
         const title = `${label(severity)} (${items.length})`;
-        const id = `severity-${severity}`;
+        const id = `severity-${n}`;
         return (
           <section key={severity} aria-labelledby={id}>
             <h3 id={id} className="text-lg font-semibold">

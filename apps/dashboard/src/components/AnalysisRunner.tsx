@@ -29,10 +29,13 @@ export async function withDemoSession<T>(call: () => Promise<T>, onStarting: () 
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 401)) throw e;
   }
+  signal.throwIfAborted();
   onStarting();
   await startDemoSession(signal);
   return call();
 }
+
+const clamp = (p: number) => Math.min(100, Math.max(0, p));
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -59,8 +62,7 @@ function stream(path: string, onProgress: Progress, signal: AbortSignal): Promis
     es.addEventListener("progress", (e: MessageEvent<string>) => {
       try {
         const d = JSON.parse(e.data) as { message?: unknown; progress?: unknown };
-        const p = typeof d.progress === "number" ? Math.min(100, Math.max(0, d.progress)) : 0;
-        onProgress(p, typeof d.message === "string" ? d.message : null);
+        onProgress(typeof d.progress === "number" ? clamp(d.progress) : 0, typeof d.message === "string" ? d.message : null);
       } catch {
         // a malformed frame is skipped; the final GET is the source of truth
       }
@@ -85,7 +87,7 @@ async function follow(id: string, onProgress: Progress, signal: AbortSignal): Pr
       signal.throwIfAborted();
       if (FINAL.includes(a.status)) return a;
       failures = 0;
-      onProgress(a.progress, null, note);
+      onProgress(clamp(a.progress), null, note);
     } catch (e) {
       if (signal.aborted) throw e;
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) throw e;

@@ -40,8 +40,12 @@ export default function AnalyzePage() {
   function onDrop(e: DragEvent) {
     e.preventDefault();
     setDragging(false);
-    const dropped = e.dataTransfer.files[0];
-    if (dropped) setFile(dropped);
+    const { files } = e.dataTransfer;
+    if (files.length > 1) return setProblem("Only one file at a time");
+    if (files[0]) {
+      setProblem(null);
+      setFile(files[0]);
+    }
   }
 
   function analyzeAnother() {

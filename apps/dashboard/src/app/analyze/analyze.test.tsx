@@ -103,6 +103,40 @@ describe("Analyze page", () => {
     expect(calls(fetchMock, `GET /api/v1/analyses/${ID}`)).toHaveLength(1);
   });
 
+  it("clamps polled progress to 0..100", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    routeFetch({
+      "POST /api/v1/analyses": () => json(202, { id: ID }),
+      [`GET /api/v1/analyses/${ID}`]: [
+        () => json(200, analysis({ status: "running", progress: 250 })),
+        () => json(200, analysis({ status: "running", progress: -5 })),
+        () => new Promise<Response>(() => {}),
+      ],
+    });
+    render(<AnalyzePage />);
+    pasteAndSubmit("text");
+    await screen.findByRole("progressbar");
+    act(() => FakeEventSource.last.fail());
+    const bar = () => screen.getByRole("progressbar");
+    await vi.waitFor(() => expect(bar().getAttribute("aria-valuenow")).toBe("100"));
+    expect((bar().firstElementChild as HTMLElement).style.width).toBe("100%");
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    await vi.waitFor(() => expect(bar().getAttribute("aria-valuenow")).toBe("0"));
+  });
+
+  it("refuses a drop of more than one file", () => {
+    routeFetch({});
+    render(<AnalyzePage />);
+    const zone = screen.getByText("Choose a file or drop it here");
+    const files = [new File(["a"], "a.txt"), new File(["b"], "b.txt")];
+    fireEvent.drop(zone, { dataTransfer: { files } });
+    expect(screen.getByRole("alert").textContent).toBe("Only one file at a time");
+    expect(screen.getByText("No file selected")).toBeTruthy();
+    fireEvent.drop(zone, { dataTransfer: { files: [files[1]] } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(/Selected: b\.txt/)).toBeTruthy();
+  });
+
   it("falls back to polling every second when the event stream fails", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const fetchMock = routeFetch({

@@ -26,6 +26,16 @@ describe("ResultsView", () => {
     expect(within(critical).getByText("crit-two")).toBeTruthy();
   });
 
+  it("labels severity groups with index-based ids, not the severity string", () => {
+    const a = analysis({
+      findings: [finding({ severity: "HIGH" }), finding({ severity: 'weird "id" <x>', category: "odd" })],
+    });
+    render(<ResultsView analysis={a} onReset={() => {}} />);
+    const ids = screen.getAllByRole("heading", { level: 3 }).map((h) => h.id);
+    expect(ids).toEqual(["severity-0", "severity-1", "indicators-heading"]);
+    expect(within(screen.getByRole("region", { name: 'weird "id" <x> (1)' })).getByText("odd")).toBeTruthy();
+  });
+
   it("shows category, evidence, explanation, remediation, engine + version and location", () => {
     const a = analysis({
       findings: [
