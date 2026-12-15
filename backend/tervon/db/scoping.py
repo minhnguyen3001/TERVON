@@ -1,14 +1,14 @@
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import Select
+from sqlalchemy import Delete, Select, Update
 
 from tervon.db.base import Base
 
 
-def scoped[*Ts](stmt: Select[*Ts], model: type[Base], org_id: UUID) -> Select[*Ts]:
-    """Restrict `stmt` to rows of `model` that belong to `org_id`."""
+def scoped[S: (Select[Any] | Update | Delete)](stmt: S, model: type[Base], org_id: UUID) -> S:
+    """Restrict a SELECT, UPDATE or DELETE on `model` to rows that belong to `org_id`."""
     column: Any = model.__table__.c.get("org_id")
     if column is None:
         raise TypeError(f"{model.__name__} has no org_id column; it cannot be scoped to an org")
-    return stmt.where(column == org_id)
+    return cast(S, stmt.where(column == org_id))

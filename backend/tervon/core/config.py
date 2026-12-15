@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     # Local-dev default only; real credentials come from the environment.
     database_url: str = "postgresql+psycopg://tervon:change-me@localhost:5432/tervon"
     session_ttl_seconds: int = 86_400
+    # True in production (HTTPS): the session cookie gets the Secure flag.
+    cookie_secure: bool = False
     demo_ttl_seconds: int = 3600
     max_upload_bytes: int = 10_000_000
     max_archive_files: int = 1000

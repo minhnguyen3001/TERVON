@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
-from tervon.api.routes import health
+from tervon.api.routes import api_keys, auth, health
 from tervon.core.config import Settings, get_settings
 
 log = logging.getLogger("tervon.api")
@@ -15,7 +15,8 @@ SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DEN
 def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="TERVON API")
     app.state.settings = settings or get_settings()
-    app.include_router(health.router, prefix="/api/v1")
+    for module in (health, auth, api_keys):
+        app.include_router(module.router, prefix="/api/v1")
 
     @app.middleware("http")
     async def security_headers(

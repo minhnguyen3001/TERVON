@@ -4,7 +4,7 @@ from uuid import UUID
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import func, inspect, select
+from sqlalchemy import delete, func, inspect, select, update
 from sqlalchemy.orm import Session
 
 from tervon.db.base import Base
@@ -105,3 +105,24 @@ def test_audit_log_has_no_content_column(db: Session) -> None:
     assert set(cols) == {"id", "org_id", "user_id", "action", "target", "at"}
     assert cols["target"]["type"].length <= 200
     assert cols["action"]["type"].length <= 64
+
+
+def test_scoped_update_only_touches_own_org(db: Session) -> None:
+    mine, theirs = _seed_org(db), _seed_org(db)
+    db.execute(scoped(update(ApiKey).values(prefix="changed"), ApiKey, mine.id))
+    db.commit()
+    assert db.scalar(select(ApiKey.prefix).where(ApiKey.org_id == mine.id)) == "changed"
+    assert db.scalar(select(ApiKey.prefix).where(ApiKey.org_id == theirs.id)) == "tv_abc"
+
+
+def test_scoped_delete_only_touches_own_org(db: Session) -> None:
+    mine, theirs = _seed_org(db), _seed_org(db)
+    db.execute(scoped(delete(ApiKey), ApiKey, mine.id))
+    db.commit()
+    assert list(db.scalars(select(ApiKey.org_id))) == [theirs.id]
+
+
+def test_scoped_update_delete_raise_on_model_without_org_id() -> None:
+    for stmt in (update(RateLimit).values(count=0), delete(RateLimit)):
+        with pytest.raises(TypeError, match="org_id"):
+            scoped(stmt, RateLimit, UUID(int=1))
