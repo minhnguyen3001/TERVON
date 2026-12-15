@@ -65,6 +65,10 @@ class _EngineFailed(Exception):
         super().__init__(message)
 
 
+class _NoLongerRunning(Exception):
+    pass
+
+
 def _cut(value: str | None, limit: int) -> str | None:
     return None if value is None else value[:limit]
 
@@ -85,22 +89,30 @@ def process(session: Session, analysis_id: UUID, runner: Runner = run_configured
         _delete_payload(session, analysis_id)
         return
     org_id = analysis.org_id
-    seq = (
-        session.scalar(
-            select(func.max(AnalysisEvent.seq)).where(AnalysisEvent.analysis_id == analysis_id)
-        )
-        or 0
-    )
 
     def emit(
         message: str, progress: int, status: str | None = None, error: str | None = None
     ) -> None:
-        nonlocal seq
-        seq += 1
+        # Lock and re-read the row: the reaper (which locks it too) may have finished this job
+        # meanwhile. Under the lock the next seq cannot collide with the reaper's event.
+        session.execute(
+            select(Analysis)
+            .where(Analysis.id == analysis_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if analysis.status != "running":
+            raise _NoLongerRunning()
+        seq = session.scalar(
+            select(func.max(AnalysisEvent.seq)).where(AnalysisEvent.analysis_id == analysis_id)
+        )
         progress = max(progress, analysis.progress)  # never goes backwards
         session.add(
             AnalysisEvent(
-                analysis_id=analysis_id, seq=seq, message=message[:_TEXT_LEN], progress=progress
+                analysis_id=analysis_id,
+                seq=(seq or 0) + 1,
+                message=message[:_TEXT_LEN],
+                progress=progress,
             )
         )
         analysis.progress = progress
@@ -165,6 +177,8 @@ def process(session: Session, analysis_id: UUID, runner: Runner = run_configured
             for i in indicators
         )
         emit("done", 100, "succeeded")
+    except _NoLongerRunning:  # reaped or purged meanwhile: leave its final state alone
+        log.warning("analysis %s: no longer running, results dropped", analysis_id)
     except Exception as exc:
         error = str(exc) if isinstance(exc, _EngineFailed) else "analysis failed"
         log.warning("analysis %s failed: %s", analysis_id, type(exc).__name__)

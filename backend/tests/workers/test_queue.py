@@ -107,6 +107,7 @@ def test_enqueue_then_claim_marks_running(db: Session) -> None:
     claimed = claim_next(db)
     assert claimed is not None and claimed.id == analysis.id
     assert claimed.status == "running"
+    assert [e.message for e in _events(db, analysis.id)] == ["queued", "claimed"]
     assert claim_next(db) is None
 
 
@@ -231,7 +232,7 @@ def test_events_progress_is_monotonic_and_ends_at_100(db: Session) -> None:
     assert all(0 <= p <= 100 for p in progress)
     assert progress[-1] == 100 and progress.count(100) == 1
     messages = [e.message for e in events]
-    assert messages[:3] == ["queued", "started", "indicators extracted"]
+    assert messages[:4] == ["queued", "claimed", "started", "indicators extracted"]
     for name in ("one", "two", "three"):
         assert f"engine {name} started" in messages
         assert f"engine {name} finished" in messages
@@ -396,6 +397,59 @@ def test_reap_stuck_fails_old_running_jobs_only(db: Session) -> None:
 def test_reap_stuck_uses_last_activity_not_creation(db: Session) -> None:
     analysis_id = _job(db)
     _backdate(db, analysis_id, 3600)
-    db.add(AnalysisEvent(analysis_id=analysis_id, seq=2, message="started", progress=5))
+    db.add(AnalysisEvent(analysis_id=analysis_id, seq=3, message="started", progress=5))
     db.commit()  # a recent event: the job is still making progress
     assert reap_stuck(db, older_than_s=120) == 0
+
+
+def test_job_queued_for_long_is_not_reaped_once_claimed(db: Session) -> None:
+    analysis_id = enqueue(db, _org(db), InputType.EMAIL, None, b"q").id
+    _backdate(db, analysis_id, 3600)  # waited an hour in the queue
+    claimed = claim_next(db)
+    assert claimed is not None and claimed.id == analysis_id
+    assert reap_stuck(db, older_than_s=120) == 0  # the claim restarts the clock
+    assert db.get(Analysis, analysis_id).status == "running"  # type: ignore[union-attr]
+    assert db.get(AnalysisPayload, analysis_id) is not None
+
+
+def test_job_reaped_mid_flight_is_not_resurrected(db_engine: Engine, db: Session) -> None:
+    _only(FakeEngine("one"))
+    analysis_id = _job(db)
+
+    def reaped_while_running(engine: DetectionEngine, item: AnalysisInput) -> EngineResult:
+        with Session(db_engine) as other:  # another worker's reaper
+            _backdate(other, analysis_id, 3600)
+            assert reap_stuck(other, older_than_s=120) == 1
+        return run_direct(engine, item)
+
+    process(db, analysis_id, reaped_while_running)
+    db.expire_all()
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None and analysis.status == "failed"
+    assert analysis.error == "worker stopped before finishing"
+    assert db.scalar(select(func.count()).select_from(Finding)) == 0
+    assert _events(db, analysis_id)[-1].message == "failed"
+    assert _payload_count(db) == 0
+
+
+def test_event_written_elsewhere_does_not_collide(db_engine: Engine, db: Session) -> None:
+    _only(FakeEngine("one"))
+    analysis_id = _job(db)
+
+    def writes_an_event(engine: DetectionEngine, item: AnalysisInput) -> EngineResult:
+        with Session(db_engine) as other:
+            top = other.scalar(
+                select(func.max(AnalysisEvent.seq)).where(AnalysisEvent.analysis_id == analysis_id)
+            )
+            other.add(
+                AnalysisEvent(analysis_id=analysis_id, seq=(top or 0) + 1, message="x", progress=0)
+            )
+            other.commit()
+        return run_direct(engine, item)
+
+    process(db, analysis_id, writes_an_event)
+    db.expire_all()
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None and analysis.status == "succeeded"
+    seqs = [e.seq for e in _events(db, analysis_id)]
+    assert seqs == list(range(1, len(seqs) + 1))

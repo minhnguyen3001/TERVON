@@ -81,6 +81,8 @@ def test_main_sigterm_sets_stop(monkeypatch: pytest.MonkeyPatch) -> None:
         seen.append(stop.is_set())
 
     saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    hardened: list[bool] = []
+    monkeypatch.setattr(main_mod, "harden_process", lambda: hardened.append(True))
     monkeypatch.setattr(main_mod, "run_worker", fake_run_worker)
     try:
         main_mod.main()
@@ -88,6 +90,7 @@ def test_main_sigterm_sets_stop(monkeypatch: pytest.MonkeyPatch) -> None:
         for s, handler in saved.items():
             signal.signal(s, handler)
     assert seen == [True]
+    assert hardened == [True]  # the worker is made non-dumpable before any job runs
 
 
 def test_loop_reaps_stuck_jobs_on_each_purge_tick(

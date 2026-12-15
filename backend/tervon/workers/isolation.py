@@ -15,6 +15,7 @@ import only the stdlib and tervon.engines / tervon.intake / tervon.limits, never
 layer or settings.
 """
 
+import ctypes
 import dataclasses
 import fcntl
 import importlib
@@ -31,6 +32,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -52,9 +54,13 @@ IsolationMode = Literal["strict", "none"]
 MAX_REPLY_BYTES = 16 * 1024 * 1024
 _CPU_SLACK_S = 2
 _EXIT_NOT_ISOLATED = 75  # the child found a network interface that is up
+# The child writes this first, once it is hardened and isolated and before it touches the input
+# or the engine. A strict child that fails without it never got isolated (e.g. unshare failed).
+_READY = b"R"
 _MODULE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*\Z", re.ASCII)
 _CHILD_ENV = {"PATH": os.defpath}
-# The directory that holds the tervon package; the child runs there so `-m` finds it.
+# The directory that holds the tervon package. The child does not run there: its cwd is an
+# empty temp dir, so ../.env and friends are not reachable by relative path.
 _CODE_ROOT = Path(tervon.__file__).resolve().parents[1]
 _warned_none = False
 
@@ -82,6 +88,19 @@ class InvalidReply(EngineCrashed):
 
     def __init__(self) -> None:
         super().__init__(None)
+
+
+def harden_process() -> None:
+    """Linux: make this process non-dumpable, so a same-uid process (e.g. an exploited engine
+    child) cannot read its /proc/<pid>/environ or memory, or ptrace it. No-op elsewhere.
+
+    The worker calls it once at startup; each child calls it again because exec resets it.
+    """
+    if not _is_linux():
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE, 0
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE) failed")
 
 
 def _is_linux() -> bool:
@@ -236,6 +255,29 @@ def run_isolated(
         "filename": item.filename,
         "indicators": [[str(i.kind), i.value] for i in item.indicators],
     }
+    workdir = tempfile.mkdtemp(prefix="tervon-engine-")  # mode 0700, empty
+    try:
+        returncode, reply = _run_child(prefix, header, item.data, timeout_s, memory_bytes, workdir)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    ready = reply[:1] == _READY
+    if mode == "strict" and returncode != 0 and not ready:
+        raise IsolationUnavailable()
+    if returncode != 0:
+        raise EngineCrashed(returncode)
+    if not ready:
+        raise InvalidReply()
+    return _parse_reply(reply[1:])
+
+
+def _run_child(
+    prefix: list[str],
+    header: dict[str, Any],
+    data: bytes,
+    timeout_s: float,
+    memory_bytes: int,
+    workdir: str,
+) -> tuple[int, bytes]:
     deadline = time.monotonic() + timeout_s
     try:
         proc = subprocess.Popen(
@@ -244,14 +286,14 @@ def run_isolated(
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             env=_CHILD_ENV,
-            cwd=_CODE_ROOT,
+            cwd=workdir,
             start_new_session=True,  # its own process group, so a timeout kills everything
             preexec_fn=_limits(timeout_s, memory_bytes),
         )
     except (OSError, subprocess.SubprocessError):
         raise IsolationUnavailable() from None
     assert proc.stdin is not None and proc.stdout is not None
-    parts = (json.dumps(header).encode() + b"\n", item.data)
+    parts = (json.dumps(header).encode() + b"\n", data)
     writer = threading.Thread(target=_feed, args=(proc.stdin, parts), daemon=True)
     writer.start()
     try:
@@ -267,11 +309,7 @@ def run_isolated(
         # thread; Task 17's container/cgroup confinement closes that gap.
         writer.join(timeout=5)
         proc.stdout.close()
-    if proc.returncode == _EXIT_NOT_ISOLATED and mode == "strict":
-        raise IsolationUnavailable()
-    if proc.returncode != 0:
-        raise EngineCrashed(proc.returncode)
-    return _parse_reply(reply)
+    return proc.returncode, reply
 
 
 def up_interfaces() -> list[str]:
@@ -290,10 +328,13 @@ def up_interfaces() -> list[str]:
 
 
 def _child_main() -> int:
+    harden_process()
     stdin = sys.stdin.buffer
     header = json.loads(stdin.readline())
     if header["strict"] and up_interfaces():
         return _EXIT_NOT_ISOLATED
+    sys.stdout.buffer.write(_READY)
+    sys.stdout.flush()
     register_builtin_engines()
     for module in header["modules"]:
         importlib.import_module(module)

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from tervon.core.config import get_settings
 from tervon.db.session import get_engine
+from tervon.workers.isolation import harden_process
 from tervon.workers.purge import purge_expired
 from tervon.workers.queue import claim_next, reap_stuck
 from tervon.workers.runner import Runner, process, run_configured
@@ -64,6 +65,7 @@ def run_worker(
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    harden_process()  # engine children share our uid: keep our /proc environ and memory closed
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())

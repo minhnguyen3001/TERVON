@@ -167,3 +167,34 @@ def test_strict_refused_when_child_still_has_network(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(iso, "_network_wrapper", lambda mode: [])  # a broken wrapper
     with pytest.raises(IsolationUnavailable):
         run_isolated("t_echo", ITEM, 20, 512 * MB, "strict", extra_modules=HELPERS)
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="/proc and prctl(PR_SET_DUMPABLE) exist only on Linux"
+)
+def test_child_cannot_read_parent_environ() -> None:
+    # The worker calls harden_process() at startup; this test process stands in for the worker.
+    iso.harden_process()
+    assert run("t_proc").findings[0].evidence == "denied"
+
+
+def test_harden_process_is_safe_on_any_platform() -> None:
+    iso.harden_process()
+
+
+def test_child_runs_in_an_empty_temp_dir_that_is_removed() -> None:
+    cwd, listing = run("t_cwd").findings[0].evidence.split("|")
+    assert listing == ""
+    assert os.path.realpath(cwd) != os.path.realpath(iso._CODE_ROOT)
+    assert not os.path.exists(cwd)
+
+
+def test_child_failing_before_it_is_ready_is_isolation_failure_in_strict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A wrapper that dies before Python starts, like `unshare` failing at spawn time.
+    monkeypatch.setattr(iso, "_network_wrapper", lambda mode: ["/bin/sh", "-c", "exit 1", "sh"])
+    with pytest.raises(IsolationUnavailable):
+        run_isolated("t_echo", ITEM, 20, 512 * MB, "strict", extra_modules=HELPERS)
+    with pytest.raises(EngineCrashed):  # without strict it is an ordinary crash
+        run("t_echo")

@@ -131,6 +131,44 @@ class Net(_Base):
         return _result(f"ifaces={names};connected={connected}")
 
 
-for _engine in (Echo(), Sleeper(), Hog(), Crash(), Raises(), Noisy(), Garbage(), Env(), Net()):
+class Proc(_Base):
+    """Tries to read the parent's environment through /proc."""
+
+    name = "t_proc"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        try:
+            with open(f"/proc/{os.getppid()}/environ", "rb") as f:
+                f.read()
+            outcome = "read"
+        except PermissionError:
+            outcome = "denied"
+        except OSError as exc:
+            outcome = type(exc).__name__
+        return _result(outcome)
+
+
+class Cwd(_Base):
+    """Reports its working directory and what is in it."""
+
+    name = "t_cwd"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        return _result(f"{os.getcwd()}|{','.join(os.listdir('.'))}")
+
+
+for _engine in (
+    Proc(),
+    Cwd(),
+    Echo(),
+    Sleeper(),
+    Hog(),
+    Crash(),
+    Raises(),
+    Noisy(),
+    Garbage(),
+    Env(),
+    Net(),
+):
     if not registry.is_registered(_engine.name):
         registry.register(_engine)

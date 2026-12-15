@@ -48,6 +48,18 @@ def claim_next(session: Session) -> Analysis | None:
         session.rollback()
         return None
     analysis.status = "running"
+    # Starts the reaper's clock at the claim, not at enqueue (a long queue wait is not stuck).
+    seq = session.scalar(
+        select(func.max(AnalysisEvent.seq)).where(AnalysisEvent.analysis_id == analysis.id)
+    )
+    session.add(
+        AnalysisEvent(
+            analysis_id=analysis.id,
+            seq=(seq or 0) + 1,
+            message="claimed",
+            progress=analysis.progress,
+        )
+    )
     session.commit()
     return analysis
 
