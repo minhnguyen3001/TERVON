@@ -1,21 +1,35 @@
 """The contract every detection engine follows.
 
 Everything here is plain data (strings, numbers, enums, tuples) so it can later cross a process
-boundary. Findings are validated against the database column limits so a bad engine fails loudly
-inside the engine, not at insert time.
+boundary. Findings are validated against the database limits so a bad engine fails loudly
+inside the engine, not at insert time. This module must not import the database layer: engines
+run in a locked-down child process.
 """
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
-from tervon.db.models import SEVERITIES, Finding
 from tervon.intake.indicators import Indicator
 from tervon.intake.types import InputType
+from tervon.limits import (
+    FINDING_LIMITS,
+    MAX_EVIDENCE_CHARS,
+    MAX_EXPLANATION_CHARS,
+    MAX_REMEDIATION_CHARS,
+)
+
+_MAX_LINE = 2**31 - 1
+_TEXT_LIMITS = {
+    "evidence": MAX_EVIDENCE_CHARS,
+    "explanation": MAX_EXPLANATION_CHARS,
+    "remediation": MAX_REMEDIATION_CHARS,
+}
 
 
 class Severity(StrEnum):
-    """Values are the exact strings the finding.severity CHECK constraint allows."""
+    """Values are the exact strings the finding.severity CHECK constraint allows
+    (tervon.limits.SEVERITIES; a test keeps them equal)."""
 
     INFO = "INFO"
     LOW = "LOW"
@@ -24,12 +38,12 @@ class Severity(StrEnum):
     CRITICAL = "CRITICAL"
 
 
-assert tuple(s.value for s in Severity) == SEVERITIES  # fail at import if the DB list drifts
-
-_LIMITS = {
-    name: Finding.__table__.c[name].type.length  # type: ignore[attr-defined]
-    for name in ("category", "cwe", "prediction", "file_path")
-}
+def _as_tuple(owner: str, name: str, value: Any, element: type) -> tuple[Any, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise TypeError(f"{owner}.{name} must be a list or tuple, got {type(value).__name__}")
+    if not all(isinstance(v, element) for v in value):
+        raise TypeError(f"{owner}.{name} must contain only {element.__name__} objects")
+    return tuple(value)
 
 
 @dataclass(frozen=True)
@@ -38,6 +52,11 @@ class AnalysisInput:
     filename: str | None
     data: bytes
     indicators: tuple[Indicator, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "indicators", _as_tuple("AnalysisInput", "indicators", self.indicators, Indicator)
+        )
 
 
 @dataclass(frozen=True)
@@ -55,16 +74,31 @@ class FindingData:
     line_end: int | None = None
 
     def __post_init__(self) -> None:
-        if self.confidence is not None and not 0.0 <= self.confidence <= 1.0:
-            raise ValueError(f"confidence must be between 0.0 and 1.0, got {self.confidence}")
-        for name, limit in _LIMITS.items():
+        try:
+            object.__setattr__(self, "severity", Severity(self.severity))
+        except ValueError:
+            raise ValueError("severity must be one of the Severity values") from None
+        for name in ("category", "evidence"):
             value = getattr(self, name)
-            if value is not None and len(value) > limit:
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"{name} must be a non-empty string")
+        for name, limit in {**FINDING_LIMITS, **_TEXT_LIMITS}.items():
+            value = getattr(self, name, None)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise ValueError(f"{name} must be a string")
+            if len(value) > limit:
                 raise ValueError(f"{name} is {len(value)} characters; the limit is {limit}")
+        c = self.confidence
+        if c is not None and (
+            isinstance(c, bool) or not isinstance(c, (int, float)) or not 0.0 <= c <= 1.0
+        ):  # NaN fails the range comparison too
+            raise ValueError("confidence must be a number between 0.0 and 1.0")
         for name in ("line_start", "line_end"):
             value = getattr(self, name)
-            if value is not None and value < 1:
-                raise ValueError(f"{name} must be at least 1, got {value}")
+            if value is not None and (type(value) is not int or not 1 <= value <= _MAX_LINE):
+                raise ValueError(f"{name} must be an integer between 1 and {_MAX_LINE}")
         if (
             self.line_start is not None
             and self.line_end is not None
@@ -79,6 +113,14 @@ class FindingData:
 class EngineResult:
     findings: tuple[FindingData, ...]
     indicators: tuple[Indicator, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "findings", _as_tuple("EngineResult", "findings", self.findings, FindingData)
+        )
+        object.__setattr__(
+            self, "indicators", _as_tuple("EngineResult", "indicators", self.indicators, Indicator)
+        )
 
 
 @runtime_checkable

@@ -14,11 +14,11 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from tervon.db.base import Base, UUIDPk
+from tervon.limits import FINDING_LIMITS, SEVERITIES
 
 ORG_KINDS = ("standard", "demo")
 ROLES = ("owner", "admin", "analyst", "viewer")
 ANALYSIS_STATUSES = ("queued", "running", "succeeded", "failed", "expired")
-SEVERITIES = ("INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 
 
 def _choice(name: str, values: tuple[str, ...]) -> Enum:
@@ -130,19 +130,19 @@ class Finding(UUIDPk, Base):
 
     org_id: Mapped[uuid.UUID] = _org_fk()
     analysis_id: Mapped[uuid.UUID] = _analysis_fk()
-    file_path: Mapped[str | None] = mapped_column(String(1024))
+    file_path: Mapped[str | None] = mapped_column(String(FINDING_LIMITS["file_path"]))
     line_start: Mapped[int | None]
     line_end: Mapped[int | None]
-    category: Mapped[str] = mapped_column(String(64))
-    cwe: Mapped[str | None] = mapped_column(String(32))
+    category: Mapped[str] = mapped_column(String(FINDING_LIMITS["category"]))
+    cwe: Mapped[str | None] = mapped_column(String(FINDING_LIMITS["cwe"]))
     severity: Mapped[str] = mapped_column(_choice("severity", SEVERITIES), index=True)
-    prediction: Mapped[str | None] = mapped_column(String(128))
+    prediction: Mapped[str | None] = mapped_column(String(FINDING_LIMITS["prediction"]))
     confidence: Mapped[float | None]
     evidence: Mapped[str] = mapped_column(Text)
     explanation: Mapped[str] = mapped_column(Text)
     remediation: Mapped[str] = mapped_column(Text)
-    engine: Mapped[str] = mapped_column(String(64))
-    engine_version: Mapped[str] = mapped_column(String(32))
+    engine: Mapped[str] = mapped_column(String(FINDING_LIMITS["engine"]))
+    engine_version: Mapped[str] = mapped_column(String(FINDING_LIMITS["engine_version"]))
     created_at: Mapped[datetime] = _created_at()
 
 
