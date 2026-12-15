@@ -178,3 +178,36 @@ def test_five_megabytes_of_junk_is_bounded() -> None:
     start = time.monotonic()
     extract_indicators(InputType.FILE, None, data)
     assert time.monotonic() - start < 6.0
+
+
+def test_time_budget_checked_on_every_token() -> None:
+    host = ".".join(["ü" * 50] * 39) + ".de"
+    data = " ".join([host] * 3000).encode()
+    start = time.monotonic()
+    found = extract_indicators(InputType.FILE, None, data, time_budget_s=0.3)
+    assert time.monotonic() - start < 1.5
+    assert found[0].kind is K.SHA256
+
+
+def test_trailing_dot_host_keeps_domain() -> None:
+    found = _extract("http://evil.com./x http://evil.com.:80/ http://1.2.3.4./ http://.../ ...")
+    assert _of(K.DOMAIN, found) == ["evil.com"]
+    assert _of(K.IPV4, found) == ["1.2.3.4"]
+
+
+def test_scheme_prefixed_tokens_are_not_emails() -> None:
+    found = _extract("mailto:x@y.com ftp://a@evil.com user:pass@host.com MAILTO:q@r.org")
+    assert _of(K.EMAIL_ADDRESS, found) == ["x@y.com", "q@r.org"]
+    assert _of(K.DOMAIN, found) == ["y.com", "evil.com", "r.org"]
+    assert _of(K.URL, found) == []
+    found = _extract("x@y.com <z@y.com>")
+    assert _of(K.EMAIL_ADDRESS, found) == ["x@y.com", "z@y.com"]
+
+
+def test_scheme_less_links_yield_host() -> None:
+    found = _extract("evil.com/login www.evil.com:8080 1.2.3.4:80 a.org?x=1 b.org#frag")
+    assert _of(K.DOMAIN, found) == ["evil.com", "www.evil.com", "a.org", "b.org"]
+    assert _of(K.IPV4, found) == ["1.2.3.4"]
+    assert _of(K.URL, found) == []
+    assert _extract("file.txt:12 main.py/x a:b")[1:] == []
+    assert _of(K.IPV6, _extract("2001:db8::1")) == ["2001:db8::1"]

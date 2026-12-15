@@ -47,7 +47,6 @@ _SCAN_BYTES = 5 * 1024 * 1024
 _MAX_VALUE_LEN = 2048
 _MAX_DISCOVERED = 2000
 _MAX_FILENAME_LEN = 255
-_CLOCK_EVERY = 1024  # tokens between time-budget checks
 _CONTAINER_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", bytes.fromhex("d0cf11e0a1b11ae1"))
 _NO_TEXT_SCAN = frozenset({InputType.REPOSITORY, InputType.NETWORK_CAPTURE})
 
@@ -75,8 +74,9 @@ def extract_indicators(
 
     limit = len(found) + _MAX_DISCOVERED
     text = data[:_SCAN_BYTES].decode("utf-8", errors="replace")
-    for n, token in enumerate(text.translate(_DELIMITERS).split()):
-        if n % _CLOCK_EVERY == 0 and time.monotonic() >= deadline:
+    for token in text.translate(_DELIMITERS).split():
+        # Every token: one long IDN token costs milliseconds, so sparser checks overshoot.
+        if time.monotonic() >= deadline:
             break
         if len(token) > _MAX_VALUE_LEN or not _CONTROL.isdisjoint(token):
             continue
@@ -98,11 +98,29 @@ def _from_token(token: str) -> list[Indicator]:
     if starts:
         return _from_url(token[min(starts) :])
     token = token.lstrip("[").rstrip(_TRAILING)
+    if "://" in token:  # other schemes (ftp, ...): host only, no URL indicator
+        return _from_url_host(token)
+    if lowered.startswith("mailto:"):
+        token = token[len("mailto:") :]
+    # Scheme-less link such as evil.com/login: keep the part before any path, query or fragment.
+    cut = min((i for i in map(token.find, "/?#") if i >= 0), default=len(token))
+    token = token[:cut]
     if token.count("@") == 1:
         return _from_email(token)
     if "@" in token:
         return []
+    host, _, port = token.rpartition(":")
+    if token.count(":") == 1 and port.isascii() and port.isdigit() and len(port) <= 5:
+        token = host  # drop :port; more than one colon means a bare IPv6 literal
     return _from_host(token)
+
+
+def _from_url_host(url: str) -> list[Indicator]:
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return []
+    return _from_host(host) if host else []
 
 
 def _from_url(url: str) -> list[Indicator]:
@@ -121,6 +139,8 @@ def _from_email(token: str) -> list[Indicator]:
     local, _, domain_part = token.partition("@")
     if not (1 <= len(local) <= 64 and local.isascii() and local.isprintable()):
         return []
+    if ":" in local or "/" in local:  # not valid unquoted; e.g. user:pass@host
+        return []
     domain = _domain(domain_part)
     if domain is None:
         return []
@@ -131,6 +151,9 @@ def _from_email(token: str) -> list[Indicator]:
 
 
 def _from_host(host: str) -> list[Indicator]:
+    host = host.rstrip(".")  # evil.com. resolves to evil.com
+    if not host:
+        return []
     if ":" in host or host[:1].isdigit():
         try:
             ip = ipaddress.ip_address(host)
