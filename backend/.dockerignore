@@ -1,0 +1,10 @@
+# Only pyproject.toml, uv.lock, tervon/, alembic/ and alembic.ini are needed.
+*
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!alembic/
+!tervon/
+**/__pycache__
+**/*.pyc
+**/.env*

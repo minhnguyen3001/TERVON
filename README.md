@@ -1,0 +1,104 @@
+# TERVON
+
+TERVON is a security analysis platform in an early stage of development. You submit a file,
+a URL or some text. TERVON checks it, queues it, runs it through analysis engines in an
+isolated process, and shows the findings and indicators (URLs, domains, IP addresses, hashes
+and so on) in a web dashboard.
+
+## Status
+
+This is Phase 1, the foundation. It includes:
+
+- the intake pipeline: upload and paste, type detection, safe archive handling, size and rate
+  limits, a database queue and a worker that runs engines in an isolated child process
+- one engine, the **indicator inventory**, which lists the indicators found in the input
+- demo sessions (protected by a proof-of-work), accounts and API keys, synthetic samples and
+  a dashboard (Overview, Analyze, Samples)
+
+**No phishing, codebase or network detection engines exist yet.** TERVON does not yet say
+whether something is malicious. TERVON makes no claims about detection accuracy or
+performance.
+
+## Do not upload private material
+
+Do not upload real emails, credentials, source code or captures that you are not allowed to
+share. Uploaded content is treated as untrusted: it is never executed, never fetched and never
+logged, and it is deleted from the database as soon as its analysis ends. Demo data is deleted
+after 1 hour.
+
+## Run it (Docker)
+
+You need Docker with Compose v2.
+
+```sh
+cp .env.example .env
+# Set POSTGRES_PASSWORD and TERVON_SERVER_SECRET in .env, each to the output of:
+openssl rand -hex 32
+docker compose up --build -d --wait
+```
+
+Then open http://localhost:3000 and click "Try the demo".
+
+The stack has five services: `postgres`, `migrate` (applies the database migrations once),
+`api`, `worker` and `dashboard`. Only the dashboard is published, on 127.0.0.1:3000. The
+API, worker and database are on an internal network with no internet access, and no container
+runs as root. The worker uses a custom seccomp profile (`deploy/seccomp-worker.json`): Docker's
+default profile plus one rule that lets each engine child create its own empty network
+namespace. On Linux hosts that block unprivileged user namespaces (for example Ubuntu 24.04
+with AppArmor), allow them first:
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+
+The stack serves plain HTTP on localhost. If you put TLS in front of it, set
+`TERVON_COOKIE_SECURE=true` and add the public origin to `TERVON_ALLOWED_ORIGINS` in `.env`.
+
+Stop it with `docker compose down` (add `-v` to delete the database volume).
+
+## Tests
+
+```sh
+# Backend: needs a PostgreSQL; set TERVON_DATABASE_URL. Strict isolation tests need Linux.
+cd backend && uv sync --frozen && uv run ruff check . && uv run mypy tervon && uv run pytest
+# Dashboard (Node version in .nvmrc)
+cd apps/dashboard && npm ci && npm run lint && npm run typecheck && npm test && npm run build
+# Script tests
+uv run --project backend --frozen pytest scripts/test_check_release_age.py scripts/test_smoke_pow.py
+# End-to-end, against the running Docker stack
+python3 scripts/smoke_test.py
+```
+
+The smoke test starts a demo session, analyzes every sample and checks that each analysis
+succeeded with at least one finding and that no uploaded payload is left in the database. It
+also checks that only the dashboard port is published and that cross-site and oversized
+requests are refused. It uses `docker compose exec` and `docker compose ps`; the environment
+variables listed at the top of the script override those commands.
+
+### Development on macOS
+
+Strict engine isolation needs Linux. To run the backend directly on macOS for development,
+set `TERVON_ISOLATION_MODE=none`: engines then run without network isolation or a memory
+limit, so use it only on your own machine and only with the samples. The Docker stack always
+runs in strict mode.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| File size | 10 MB |
+| Archive contents | 1,000 files, 50 MB uncompressed |
+| Analysis time | 30 seconds |
+| Analyses per visitor | 20 per hour |
+| Demo data | deleted after 1 hour |
+
+In the Docker stack every browser request reaches the API through the dashboard. So all
+visitors share one rate-limit identity (the dashboard's address). Behind a reverse proxy that
+appends the client address to `X-Forwarded-For`, set `TERVON_TRUSTED_PROXY_COUNT=1` in `.env`.
+
+## Samples and data
+
+All samples are synthetic: they were written or generated for demonstration and contain no
+real people, hosts, credentials or traffic. Every sample is labelled "Synthetic sample" in the
+dashboard and `synthetic: true` in the API.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.0
-      - run: uv run --project backend --frozen pytest scripts/test_check_release_age.py
+      - run: uv run --project backend --frozen pytest scripts/test_check_release_age.py scripts/test_smoke_pow.py
 
   backend:
     runs-on: ubuntu-latest
@@ -63,3 +63,24 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  smoke:
+    needs: [backend, scripts, dashboard]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Allow unprivileged user namespaces (the worker's engine isolation needs them)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Throwaway secrets for this run
+        run: |
+          umask 077
+          printf 'POSTGRES_PASSWORD=%s\nTERVON_SERVER_SECRET=%s\n' \
+            "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+      - run: docker compose up --build -d --wait --wait-timeout 300
+      - run: python3 scripts/smoke_test.py
+      - name: Stack logs (no uploaded content is ever logged)
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

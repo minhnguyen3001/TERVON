@@ -1,0 +1,128 @@
+# TERVON local stack. Copy .env.example to .env, set the two secrets, then:
+#   docker compose up --build -d --wait   ->  http://localhost:3000
+# Only the dashboard is published, on 127.0.0.1. The API, worker and database sit on an
+# internal network with no route to the internet.
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+
+x-backend-env: &backend-env
+  TERVON_DATABASE_URL: postgresql+psycopg://tervon:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (openssl rand -hex 32)}@postgres:5432/tervon
+
+services:
+  postgres:
+    image: postgres:16.16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
+    <<: *hardening
+    user: postgres
+    environment:
+      POSTGRES_USER: tervon
+      POSTGRES_DB: tervon
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (openssl rand -hex 32)}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "tervon", "-d", "tervon"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    mem_limit: 1g
+    pids_limit: 200
+    shm_size: 128m
+
+  migrate:
+    build: ./backend
+    image: tervon-backend:local
+    <<: *hardening
+    restart: "no"
+    read_only: true
+    working_dir: /app
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-env
+    networks: [backend]
+    depends_on:
+      postgres: {condition: service_healthy}
+    mem_limit: 512m
+    pids_limit: 64
+
+  api:
+    image: tervon-backend:local
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
+    environment:
+      <<: *backend-env
+      TERVON_SERVER_SECRET: ${TERVON_SERVER_SECRET:?set TERVON_SERVER_SECRET in .env (openssl rand -hex 32)}
+      # The dashboard proxies /api/v1, so the API sees the browser's Origin with Host api:8000.
+      TERVON_ALLOWED_ORIGINS: ${TERVON_ALLOWED_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000"]}
+      # Plain http on localhost. Behind TLS termination set it to true (and list the public
+      # origin in TERVON_ALLOWED_ORIGINS).
+      TERVON_COOKIE_SECURE: ${TERVON_COOKIE_SECURE:-false}
+      # 0: rate limits key on the socket peer (the dashboard). Next forwards a client's own
+      # X-Forwarded-For unchanged, so set 1 only behind a reverse proxy that appends to it.
+      TERVON_TRUSTED_PROXY_COUNT: ${TERVON_TRUSTED_PROXY_COUNT:-0}
+    networks: [backend]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 256
+
+  worker:
+    image: tervon-backend:local
+    <<: *hardening
+    # Docker's default seccomp profile plus one rule: unshare(CLONE_NEWUSER|CLONE_NEWNET), so
+    # each engine child gets an empty network namespace. No added capabilities.
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./deploy/seccomp-worker.json
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
+    command: ["python", "-m", "tervon.workers.main"]
+    # No server secret here: the worker does not need it.
+    environment:
+      <<: *backend-env
+      TERVON_ISOLATION_MODE: strict
+    networks: [backend]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 64
+
+  dashboard:
+    build:
+      context: ./apps/dashboard
+      args:
+        TERVON_API_URL: http://api:8000
+    image: tervon-dashboard:local
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/app/.next/cache:size=64m,uid=1000,gid=1000,mode=0700,noexec,nosuid,nodev", "/tmp:size=16m,mode=1777,noexec,nosuid,nodev"]
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [frontend, backend]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+
+networks:
+  backend:
+    internal: true
+  frontend: {}
+
+volumes:
+  pgdata: {}
