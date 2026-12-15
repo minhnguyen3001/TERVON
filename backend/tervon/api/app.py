@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from tervon.api.csrf import origin_check
-from tervon.api.routes import api_keys, auth, demo, health
+from tervon.api.routes import analyses, api_keys, auth, demo, health
 from tervon.core.config import Settings, get_settings
 
 log = logging.getLogger("tervon.api")
@@ -19,7 +19,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings = settings or get_settings()
     # Bounds concurrent Argon2 work (sync routes run in a thread pool).
     app.state.hash_slots = threading.BoundedSemaphore(settings.max_concurrent_hashes)
-    for module in (health, auth, api_keys, demo):
+    for module in (health, auth, api_keys, demo, analyses):
         app.include_router(module.router, prefix="/api/v1")
     # Added first so it runs inside security_headers and its 403 gets the headers too.
     app.middleware("http")(origin_check)

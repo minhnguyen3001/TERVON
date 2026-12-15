@@ -4,7 +4,7 @@ from uuid import UUID
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import delete, func, inspect, select, update
+from sqlalchemy import Engine, delete, func, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -118,3 +118,20 @@ def test_scoped_update_delete_raise_on_model_without_org_id() -> None:
     for stmt in (update(RateLimit).values(count=0), delete(RateLimit)):
         with pytest.raises(TypeError, match="org_id"):
             scoped(stmt, RateLimit, UUID(int=1))
+
+
+def test_api_session_uses_the_apps_database_url() -> None:
+    from types import SimpleNamespace
+    from typing import Any
+
+    from tervon.core.config import Settings
+    from tervon.db.session import get_session
+
+    url = "postgresql+psycopg://someone:pw@db.invalid:5432/other"
+    request: Any = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(settings=Settings(database_url=url)))
+    )
+    session = next(get_session(request))  # nothing connects until a query runs
+    bind = session.get_bind()
+    assert isinstance(bind, Engine)
+    assert bind.url.render_as_string(hide_password=False) == url

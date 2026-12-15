@@ -19,6 +19,9 @@ import zipfile
 import zlib
 
 _CHUNK = 64 * 1024
+# Defence in depth: callers enforce max_upload_bytes first; this bounds central-directory
+# parse cost (time and memory) if one ever forgets.
+MAX_INPUT_BYTES = 100_000_000
 _MAX_NAME_LEN = 1024
 _SHOWN_NAME_LEN = 100
 _DRIVE = re.compile(r"^[A-Za-z]:")
@@ -70,6 +73,13 @@ def _check_entry(info: zipfile.ZipInfo) -> str:
 
 
 def read_zip_safely(data: bytes, max_files: int, max_total_bytes: int) -> dict[str, bytes]:
+    """Validate every member and return {normalised name: bytes}; raise UnsafeArchive.
+
+    Precondition: the caller has already enforced the upload size limit on `data`
+    (enforce_upload_limit). Parsing the central directory costs time and memory in proportion
+    to its size before max_files can be checked. Inputs above MAX_INPUT_BYTES raise
+    UploadTooLarge regardless."""
+    enforce_upload_limit(len(data), MAX_INPUT_BYTES)
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             infos = zf.infolist()
@@ -88,19 +98,17 @@ def read_zip_safely(data: bytes, max_files: int, max_total_bytes: int) -> dict[s
                 if not info.is_dir():
                     files.append((name, info))
 
+            # Each member is capped at its declared size, and the declared sizes sum to at
+            # most max_total_bytes (checked above), so the output total is bounded too.
             out: dict[str, bytes] = {}
-            total = 0
             for name, info in files:
                 parts: list[bytes] = []
                 size = 0
                 with zf.open(info) as member:
                     while chunk := member.read(_CHUNK):
                         size += len(chunk)
-                        total += len(chunk)
                         if size > info.file_size:
                             raise UnsafeArchive(f"member larger than declared {_show(name)}")
-                        if total > max_total_bytes:
-                            raise UnsafeArchive(f"contents exceed {max_total_bytes} bytes")
                         parts.append(chunk)
                 out[name] = b"".join(parts)
             return out

@@ -1,6 +1,7 @@
 import os
 import secrets
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -89,3 +90,47 @@ def test_engine_memory_bytes_lower_bound() -> None:
     )
     with pytest.raises(ValidationError):
         Settings(_env_file=None, engine_memory_bytes=63_999_999)
+
+
+def _settings(**values: Any) -> Settings:
+    return Settings(_env_file=None, **values)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "auth_attempt_limit_per_hour",
+        "register_limit_per_hour",
+        "demo_session_limit_per_hour",
+        "hourly_analysis_limit",
+        "max_archive_files",
+        "max_archive_uncompressed_bytes",
+        "max_upload_bytes",
+        "analysis_timeout_seconds",
+        "max_concurrent_hashes",
+        "hash_wait_seconds",
+        "sse_poll_seconds",
+    ],
+)
+def test_limits_must_be_positive(field: str) -> None:
+    assert getattr(_settings(**{field: 1}), field) == 1
+    for bad in (0, -1):
+        with pytest.raises(ValidationError):
+            _settings(**{field: bad})
+
+
+@pytest.mark.parametrize(
+    "secret", ['"replace-me"', "'change-me'", "  replace-me  ", ' "' + DEV_SERVER_SECRET + '" ']
+)
+def test_quoted_or_padded_placeholder_secret_refused(secret: str) -> None:
+    with pytest.raises(ValidationError, match="TERVON_SERVER_SECRET"):
+        _settings(cookie_secure=True, server_secret=secret)
+
+
+def test_secret_is_stripped_and_unquoted_once() -> None:
+    raw = secrets.token_hex(32)
+    s = _settings(cookie_secure=True, server_secret=f' "{raw}" ')
+    assert s.server_secret == raw
+    # Only one matching layer is removed; mismatched quotes are kept.
+    assert _settings(server_secret="\"'x'\"").server_secret == "'x'"
+    assert _settings(server_secret="\"x'").server_secret == "\"x'"

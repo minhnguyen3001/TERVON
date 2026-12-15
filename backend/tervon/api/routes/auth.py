@@ -11,6 +11,7 @@ from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import ObjectDeletedError
 
 from tervon.api.deps import SESSION_COOKIE, CurrentPrincipal, DbSession, Principal
 from tervon.api.visitor import enforce_limit
@@ -78,7 +79,7 @@ def start_session(
 ) -> datetime:
     """Add a session row and set the cookie; returns its expiry. Default TTL: session_ttl."""
     settings: Settings = request.app.state.settings
-    ttl = ttl_seconds or settings.session_ttl_seconds
+    ttl = settings.session_ttl_seconds if ttl_seconds is None else ttl_seconds
     raw, hashed = new_token()
     expires = datetime.now(UTC) + timedelta(seconds=ttl)
     db.add(AuthSession(token_hash=hashed, user_id=user.id, expires_at=expires))
@@ -140,7 +141,11 @@ def login(body: LoginIn, request: Request, response: Response, db: DbSession) ->
         ok = verify_password(body.password, hashed)
     if not ok or user is None or hashed is DUMMY_HASH:
         raise HTTPException(401, "Invalid email or password")
-    audit(db, _principal(user), "auth.login", f"user:{user.id}")
+    try:
+        principal = _principal(user)  # reloads the row the commit expired
+    except ObjectDeletedError:  # account deleted while we were hashing
+        raise HTTPException(401, "Invalid email or password") from None
+    audit(db, principal, "auth.login", f"user:{user.id}")
     start_session(db, request, response, user)
     db.commit()
     return me_out(user)

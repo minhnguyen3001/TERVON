@@ -142,7 +142,9 @@ def _is_url(data: bytes) -> bool:
 def detect_input_type(filename: str | None, data: bytes) -> InputType:
     if data.startswith(_PCAP_MAGICS):
         return InputType.NETWORK_CAPTURE
-    if data.startswith(_OLE2_MAGIC) or data.lstrip(b"\xef\xbb\xbf \t\r\n\x0c").startswith(b"%PDF-"):
+    # Slice first: lstrip on the whole upload would copy it.
+    head = data[:_PDF_MAX_OFFSET].lstrip(b"\xef\xbb\xbf \t\r\n\x0c")
+    if data.startswith(_OLE2_MAGIC) or head.startswith(b"%PDF-"):
         return InputType.DOCUMENT
     names = _zip_names(data)
     if names is not None:

@@ -182,3 +182,69 @@ def test_hash_slot_released_on_exception(make_client, monkeypatch: pytest.Monkey
     assert client.post(LOGIN, json=CREDS).status_code == 500
     monkeypatch.setattr(auth_routes, "verify_password", lambda pw, hashed: False)
     assert client.post(LOGIN, json=CREDS).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "origin", ["HTTP://TESTSERVER", "http://testserver:80", "http://TestServer/"]
+)
+def test_same_origin_comparison_is_normalised(client: TestClient, origin: str) -> None:
+    assert client.post(LOGIN, json=CREDS, headers={"Origin": origin}).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "origin", ["https://testserver", "http://testserver:8080", "null", "testserver", ""]
+)
+def test_scheme_port_or_null_origin_mismatch_403(client: TestClient, origin: str) -> None:
+    assert client.post(LOGIN, json=CREDS, headers={"Origin": origin}).status_code == 403
+
+
+def test_allowed_origins_are_normalised(make_client) -> None:  # type: ignore[no-untyped-def]
+    client = make_client(allowed_origins=["HTTPS://App.Example.test/"])
+    for ok in ("https://app.example.test", "https://APP.example.test:443"):
+        assert client.post(LOGIN, json=CREDS, headers={"Origin": ok}).status_code == 401
+    for bad in ("http://app.example.test", "https://app.example.test:8443"):
+        assert client.post(LOGIN, json=CREDS, headers={"Origin": bad}).status_code == 403
+
+
+def test_account_deleted_during_hash_gives_plain_401(
+    client: TestClient, db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import delete
+    from sqlalchemy.orm import Session
+
+    from tervon.db.models import User
+
+    assert register(client, 0) == 201
+    client.cookies.clear()
+
+    def verify_then_delete(pw: str, hashed: str) -> bool:
+        with Session(db_engine) as s:
+            s.execute(delete(User))
+            s.commit()
+        return True
+
+    monkeypatch.setattr(auth_routes, "verify_password", verify_then_delete)
+    r = client.post(LOGIN, json={"email": "u0@example.test", "password": PW})
+    assert r.status_code == 401
+    assert r.json() == {"detail": "Invalid email or password"}
+
+
+def test_start_session_honours_zero_ttl() -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from typing import Any
+    from uuid import uuid4
+
+    from fastapi import Response
+
+    from tervon.core.config import Settings
+
+    added: list[Any] = []
+    request: Any = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=Settings())))
+    db: Any = SimpleNamespace(add=added.append)
+    user: Any = SimpleNamespace(id=uuid4())
+    response = Response()
+    before = datetime.now(UTC)
+    expires = auth_routes.start_session(db, request, response, user, ttl_seconds=0)
+    assert expires - before < timedelta(seconds=5)
+    assert "Max-Age=0" in response.headers["set-cookie"]

@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Public placeholder: fine for local dev, refused when cookie_secure (production) is on.
@@ -29,18 +29,20 @@ class Settings(BaseSettings):
     # True in production (HTTPS): the session cookie gets the Secure flag.
     cookie_secure: bool = False
     demo_ttl_seconds: int = 3600
-    max_upload_bytes: int = 10_000_000
-    max_archive_files: int = 1000
-    max_archive_uncompressed_bytes: int = 50_000_000
-    analysis_timeout_seconds: int = 30
-    hourly_analysis_limit: int = 20
-    auth_attempt_limit_per_hour: int = 30
-    register_limit_per_hour: int = 5
-    demo_session_limit_per_hour: int = 10
+    max_upload_bytes: int = Field(default=10_000_000, ge=1)
+    max_archive_files: int = Field(default=1000, ge=1)
+    max_archive_uncompressed_bytes: int = Field(default=50_000_000, ge=1)
+    analysis_timeout_seconds: int = Field(default=30, gt=0)
+    hourly_analysis_limit: int = Field(default=20, ge=1)
+    auth_attempt_limit_per_hour: int = Field(default=30, ge=1)
+    register_limit_per_hour: int = Field(default=5, ge=1)
+    demo_session_limit_per_hour: int = Field(default=10, ge=1)
     # Argon2 hashes allowed at once per process (each uses ~64 MiB).
     max_concurrent_hashes: int = Field(default=2, ge=1)
     # How long a request may wait for a hash slot before getting 503.
-    hash_wait_seconds: float = 10.0
+    hash_wait_seconds: float = Field(default=10.0, gt=0)
+    # How often a live analysis event stream checks the database for new events.
+    sse_poll_seconds: float = Field(default=0.5, gt=0)
     # Reverse proxies in front of the API; 0 = trust only the socket peer address.
     trusted_proxy_count: int = Field(default=0, ge=0)
     # Extra browser origins (e.g. "https://app.example.com") allowed to send writes.
@@ -50,6 +52,15 @@ class Settings(BaseSettings):
     isolation_mode: Literal["strict", "none"] = "strict"
     # Address-space limit for each engine child process (enforced on Linux).
     engine_memory_bytes: int = Field(default=512_000_000, ge=64_000_000)
+
+    @field_validator("server_secret")
+    @classmethod
+    def _unwrap_secret(cls, value: str) -> str:
+        # .env files and compose often leave padding or one layer of quotes around the value.
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        return value
 
     @model_validator(mode="after")
     def _refuse_dev_secret_in_production(self) -> Self:

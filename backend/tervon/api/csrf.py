@@ -8,6 +8,22 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+Origin = tuple[str, str, int | None]
+
+
+def _origin(url: str) -> Origin | None:
+    """(scheme, host, port) with case and default ports normalised; None if unparseable
+    (including the opaque origin "null")."""
+    try:
+        parts = urlsplit(url.strip().lower())
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in _DEFAULT_PORTS or not parts.hostname:
+        return None
+    return parts.scheme, parts.hostname, port or _DEFAULT_PORTS[parts.scheme]
 
 
 def is_cross_site(request: Request, allowed_origins: list[str]) -> bool:
@@ -15,8 +31,12 @@ def is_cross_site(request: Request, allowed_origins: list[str]) -> bool:
         return False
     origin = request.headers.get("origin")
     if origin is not None:
-        same_host = urlsplit(origin).netloc == request.headers.get("host", "")
-        return not same_host and origin.rstrip("/") not in allowed_origins
+        theirs = _origin(origin)
+        # Behind a TLS proxy the scheme seen here is the proxy's: run uvicorn with
+        # --proxy-headers or list the public origin in allowed_origins.
+        ours = _origin(f"{request.url.scheme}://{request.headers.get('host', '')}")
+        allowed = {_origin(o) for o in allowed_origins}
+        return theirs is None or (theirs != ours and theirs not in allowed)
     return request.headers.get("sec-fetch-site") == "cross-site"
 
 

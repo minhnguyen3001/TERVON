@@ -321,3 +321,16 @@ def test_upload_limit_exact_boundary() -> None:
     enforce_upload_limit(0, 10_000_000)
     with pytest.raises(UploadTooLarge):
         enforce_upload_limit(10_000_001, 10_000_000)
+
+
+def test_oversized_input_refused_before_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tervon.intake.archives as archives
+
+    monkeypatch.setattr(archives, "MAX_INPUT_BYTES", 1000)
+
+    def no_parse(*_a: object, **_k: object) -> None:
+        raise AssertionError("archive parsed")
+
+    monkeypatch.setattr(zipfile, "ZipFile", no_parse)
+    with pytest.raises(UploadTooLarge):
+        read_zip_safely(b"PK" + b"\x00" * 1000, max_files=10, max_total_bytes=MB)
