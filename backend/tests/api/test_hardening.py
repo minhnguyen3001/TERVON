@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine
 
 import tervon.api.routes.auth as auth_routes
 
@@ -114,3 +115,70 @@ def test_origin_check_covers_demo_session_and_skips_get(client: TestClient) -> N
     r = client.post("/api/v1/demo/session", json={"token": "t", "nonce": "n"}, headers=evil)
     assert r.status_code == 403
     assert client.get("/api/v1/health", headers=evil).status_code == 200
+
+
+def test_multiple_forwarded_for_lines_form_one_chain(make_client) -> None:  # type: ignore[no-untyped-def]
+    client = make_client(register_limit_per_hour=1, trusted_proxy_count=1)
+
+    def reg(n: int, spoofed: str) -> int:
+        body = {"email": f"m{n}@example.test", "password": PW}
+        # The client's spoofed line comes first; the proxy appends its own line.
+        headers = [("X-Forwarded-For", spoofed), ("X-Forwarded-For", "198.51.100.9")]
+        return client.post(REGISTER, json=body, headers=headers).status_code
+
+    assert reg(0, "1.1.1.1") == 201
+    assert reg(1, "2.2.2.2") == 429  # same real IP, despite a different spoofed line
+
+
+def test_multiple_forwarded_for_lines_ignored_by_default(make_client) -> None:  # type: ignore[no-untyped-def]
+    client = make_client(register_limit_per_hour=1)
+    headers = [("X-Forwarded-For", "1.1.1.1"), ("X-Forwarded-For", "198.51.100.9")]
+    body = {"email": "d0@example.test", "password": PW}
+    assert client.post(REGISTER, json=body, headers=headers).status_code == 201
+    headers = [("X-Forwarded-For", "2.2.2.2"), ("X-Forwarded-For", "198.51.100.10")]
+    body = {"email": "d1@example.test", "password": PW}
+    assert client.post(REGISTER, json=body, headers=headers).status_code == 429
+
+
+def test_waiting_for_hash_slot_holds_no_db_connection(
+    make_client, db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    samples: list[int] = []
+
+    def slow_verify(pw: str, hashed: str) -> bool:
+        time.sleep(0.1)
+        samples.append(db_engine.pool.checkedout())  # type: ignore[attr-defined]
+        return False
+
+    monkeypatch.setattr(auth_routes, "verify_password", slow_verify)
+    client = make_client(max_concurrent_hashes=1)
+    with ThreadPoolExecutor(4) as pool:
+        codes = list(pool.map(lambda _: client.post(LOGIN, json=CREDS).status_code, range(4)))
+    assert codes == [401] * 4
+    # Neither the hashing request nor the ones queued for the slot hold a connection.
+    assert max(samples) == 0
+
+
+def test_hash_slot_wait_times_out_with_503(make_client, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    def slow_verify(pw: str, hashed: str) -> bool:
+        time.sleep(0.5)
+        return False
+
+    monkeypatch.setattr(auth_routes, "verify_password", slow_verify)
+    client = make_client(max_concurrent_hashes=1, hash_wait_seconds=0.1)
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(lambda _: client.post(LOGIN, json=CREDS), range(2)))
+    assert sorted(r.status_code for r in responses) == [401, 503]
+    busy = next(r for r in responses if r.status_code == 503)
+    assert int(busy.headers["retry-after"]) > 0
+
+
+def test_hash_slot_released_on_exception(make_client, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    def boom(pw: str, hashed: str) -> bool:
+        raise RuntimeError("hasher failed")
+
+    monkeypatch.setattr(auth_routes, "verify_password", boom)
+    client = make_client(max_concurrent_hashes=1, hash_wait_seconds=0.1)
+    assert client.post(LOGIN, json=CREDS).status_code == 500
+    monkeypatch.setattr(auth_routes, "verify_password", lambda pw, hashed: False)
+    assert client.post(LOGIN, json=CREDS).status_code == 401

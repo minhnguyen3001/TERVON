@@ -20,7 +20,7 @@ class ChallengeOut(BaseModel):
 
 
 class DemoSessionIn(BaseModel):
-    token: str = Field(max_length=200)
+    token: str = Field(max_length=512)
     nonce: str = Field(max_length=64)
 
 

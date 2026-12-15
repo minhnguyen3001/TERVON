@@ -62,3 +62,24 @@ def test_rate_limit_blocks_21st_in_hour(db: Session) -> None:
     assert results == [True] * 20 + [False]
     assert check_and_count(db, "analysis:other", 20, NOW)
     assert check_and_count(db, "analysis:abc", 20, NOW + timedelta(hours=1))
+
+
+def test_malformed_tokens_rejected_without_exceptions() -> None:
+    ch = make_challenge(NOW, SECRET, difficulty_bits=8)
+    head, _, sig = ch.token.rpartition(".")
+    bad_tokens = [
+        "v1.a.b.c.é",
+        f"{head}.{sig[:-1]}é",
+        "é" * 600,
+        "",
+        ".",
+        "....",
+        "v1....",
+        f"{ch.token}.extra",
+        f"x{ch.token}",
+        ch.token + "a" * 600,
+        "v1.1.8.x." + "\x00" * 64,
+    ]
+    for token in bad_tokens:
+        for nonce in ("0", "é", ""):
+            assert verify_pow(token, nonce, SECRET, NOW) is False, token

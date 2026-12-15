@@ -14,6 +14,7 @@ from tervon.db.models import RateLimit
 CHALLENGE_TTL = timedelta(minutes=5)
 WINDOW = timedelta(hours=1)
 _MAX_NONCE_LEN = 64
+_MAX_TOKEN_LEN = 512
 
 
 @dataclass(frozen=True)
@@ -35,11 +36,17 @@ def make_challenge(now: datetime, secret: bytes, difficulty_bits: int = 16) -> C
 def verify_pow(token: str, nonce: str, secret: bytes, now: datetime) -> bool:
     """True if `token` is ours, at most 5 minutes old, and sha256(token+nonce) has
     `difficulty_bits` leading zero bits. Replay protection is the caller's job."""
+    # Untrusted input: bound and ASCII-check before anything else (compare_digest on
+    # non-ASCII str raises TypeError).
+    if len(token) > _MAX_TOKEN_LEN or len(nonce) > _MAX_NONCE_LEN:
+        return False
+    if not (token.isascii() and nonce.isascii()):
+        return False
     payload, _, sig = token.rpartition(".")
     parts = payload.split(".")
-    if len(parts) != 4 or parts[0] != "v1" or len(nonce) > _MAX_NONCE_LEN:
+    if len(parts) != 4 or parts[0] != "v1":
         return False
-    if not hmac.compare_digest(sig, _sign(payload, secret)):
+    if not hmac.compare_digest(sig.encode(), _sign(payload, secret).encode()):
         return False
     issued, bits = int(parts[1]), int(parts[2])  # signed by us, so well-formed
     if not 0 <= now.timestamp() - issued <= CHALLENGE_TTL.total_seconds():

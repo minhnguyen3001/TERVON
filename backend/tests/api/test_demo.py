@@ -102,3 +102,12 @@ def test_raw_ip_never_stored(
         rows = db.execute(text(f"SELECT CAST(t AS text) FROM {table.name} t")).scalars()
         assert not any(ip in row for row in rows), table.name
     assert ip not in caplog.text
+
+
+def test_non_ascii_token_rejected_cleanly(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    for body in ({"token": "v1.a.b.c.é", "nonce": "0"}, {"token": "v1.1.8.x.y", "nonce": "é"}):
+        r = client.post("/api/v1/demo/session", json=body)
+        assert r.status_code == 400
+    assert "TypeError" not in caplog.text and "unhandled" not in caplog.text

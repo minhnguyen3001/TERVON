@@ -13,7 +13,9 @@ def client_ip(request: Request, settings: Settings) -> str:
     """Socket peer address; X-Forwarded-For only behind `trusted_proxy_count` proxies."""
     peer = request.client.host if request.client else ""
     n = settings.trusted_proxy_count
-    hops = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+    # Several header lines form one chain; the last line is the nearest proxy's.
+    chain = ",".join(request.headers.getlist("x-forwarded-for"))
+    hops = [h.strip() for h in chain.split(",") if h.strip()]
     # Each trusted proxy appends what it saw; entries further left are client-controlled.
     return hops[-n] if n and len(hops) >= n else peer
 

@@ -6,6 +6,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Public placeholder: fine for local dev, refused when cookie_secure (production) is on.
 DEV_SERVER_SECRET = "dev-only-insecure-server-secret"
+# Known placeholders (compared case-insensitively); never valid in production.
+_PLACEHOLDER_SECRETS = {
+    DEV_SERVER_SECRET,
+    "replace-me",
+    "change-me",
+    "changeme",
+    "secret",
+    "generate-with-openssl-rand-hex-32",
+}
+_MIN_SECRET_LEN = 32
 
 
 class Settings(BaseSettings):
@@ -29,6 +39,8 @@ class Settings(BaseSettings):
     demo_session_limit_per_hour: int = 10
     # Argon2 hashes allowed at once per process (each uses ~64 MiB).
     max_concurrent_hashes: int = Field(default=2, ge=1)
+    # How long a request may wait for a hash slot before getting 503.
+    hash_wait_seconds: float = 10.0
     # Reverse proxies in front of the API; 0 = trust only the socket peer address.
     trusted_proxy_count: int = Field(default=0, ge=0)
     # Extra browser origins (e.g. "https://app.example.com") allowed to send writes.
@@ -38,8 +50,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _refuse_dev_secret_in_production(self) -> Self:
-        if self.cookie_secure and self.server_secret == DEV_SERVER_SECRET:
-            raise ValueError("set TERVON_SERVER_SECRET to a random value in production")
+        weak = (
+            self.server_secret.lower() in _PLACEHOLDER_SECRETS
+            or len(self.server_secret) < _MIN_SECRET_LEN
+        )
+        if self.cookie_secure and weak:
+            raise ValueError(
+                "set TERVON_SERVER_SECRET to a random value of 32+ characters in production"
+            )
         return self
 
 

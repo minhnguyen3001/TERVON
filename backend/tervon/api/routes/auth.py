@@ -1,4 +1,7 @@
 import re
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
@@ -91,10 +94,23 @@ def start_session(
     return expires
 
 
+@contextmanager
+def _hash_slot(request: Request) -> Iterator[None]:
+    """Hold one of the process's Argon2 slots; 503 if none frees up in time."""
+    settings: Settings = request.app.state.settings
+    slots: threading.BoundedSemaphore = request.app.state.hash_slots
+    if not slots.acquire(timeout=settings.hash_wait_seconds):
+        raise HTTPException(503, "Server busy, retry shortly", headers={"Retry-After": "5"})
+    try:
+        yield
+    finally:
+        slots.release()
+
+
 @router.post("/register", status_code=201)
 def register(body: RegisterIn, request: Request, response: Response, db: DbSession) -> MeOut:
     enforce_limit(request, db, "register", request.app.state.settings.register_limit_per_hour)
-    with request.app.state.hash_slots:
+    with _hash_slot(request):  # enforce_limit committed: no connection held while waiting
         password_hash = hash_password(body.password)
     org = Organization(kind="standard")
     db.add(org)
@@ -118,8 +134,9 @@ def login(body: LoginIn, request: Request, response: Response, db: DbSession) ->
     enforce_limit(request, db, "login", limit)
     user = db.scalar(select(User).where(User.email == body.email))
     hashed = user.password_hash if user and user.password_hash else DUMMY_HASH
+    db.commit()  # return the connection to the pool while waiting for / doing the hash
     # Always run one verification so unknown emails and wrong passwords take the same time.
-    with request.app.state.hash_slots:
+    with _hash_slot(request):
         ok = verify_password(body.password, hashed)
     if not ok or user is None or hashed is DUMMY_HASH:
         raise HTTPException(401, "Invalid email or password")
