@@ -12,6 +12,7 @@ from uuid import UUID
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from tervon.core.config import get_settings
 from tervon.db.models import Analysis, AnalysisEvent, AnalysisPayload, Finding
 from tervon.db.models import Indicator as IndicatorRow
 from tervon.engines.base import AnalysisInput, Engine, EngineResult
@@ -19,10 +20,16 @@ from tervon.engines.registry import engines_for
 from tervon.intake.indicators import Indicator, extract_indicators
 from tervon.intake.types import InputType
 from tervon.limits import FINDING_LIMITS as LIMITS
+from tervon.workers.isolation import (
+    AnalysisTimeout,
+    EngineCrashed,
+    IsolationUnavailable,
+    run_isolated,
+)
 
 log = logging.getLogger(__name__)
 
-# Runs one engine on one input. Task 11 swaps in the isolated child-process runner.
+# Runs one engine on one input.
 Runner = Callable[[Engine, AnalysisInput], EngineResult]
 
 _FINAL = ("succeeded", "failed", "expired")
@@ -31,23 +38,51 @@ _KIND_LEN, _VALUE_LEN = 32, 2048  # Indicator.kind and Indicator.value
 
 
 def run_direct(engine: Engine, item: AnalysisInput) -> EngineResult:
+    """In-process, no isolation: tests only."""
     return engine.analyze(item)
 
 
+def run_configured(engine: Engine, item: AnalysisInput) -> EngineResult:
+    """The worker's runner: the engine in a locked-down child, limits from Settings."""
+    s = get_settings()
+    return run_isolated(
+        engine.name, item, s.analysis_timeout_seconds, s.engine_memory_bytes, s.isolation_mode
+    )
+
+
 class _EngineFailed(Exception):
+    """Its message is fixed vocabulary plus the engine name; it goes into Analysis.error."""
+
     def __init__(self, name: str, exc: Exception) -> None:
-        super().__init__(f"engine {name} failed: {type(exc).__name__}")
+        if isinstance(exc, AnalysisTimeout):
+            message = "analysis timed out"
+        elif isinstance(exc, IsolationUnavailable):
+            message = "isolation unavailable"
+        elif isinstance(exc, EngineCrashed):
+            message = f"engine {name} crashed"
+        else:
+            message = f"engine {name} failed: {type(exc).__name__}"
+        super().__init__(message)
 
 
 def _cut(value: str | None, limit: int) -> str | None:
     return None if value is None else value[:limit]
 
 
-def process(session: Session, analysis_id: UUID, runner: Runner = run_direct) -> None:
+def _delete_payload(session: Session, analysis_id: UUID) -> None:
+    session.rollback()
+    session.execute(delete(AnalysisPayload).where(AnalysisPayload.analysis_id == analysis_id))
+    session.commit()
+
+
+def process(session: Session, analysis_id: UUID, runner: Runner = run_configured) -> None:
     """Never raises for a bad input or a bad engine: the analysis ends `failed` instead.
     The payload is deleted whatever happens."""
     analysis = session.get(Analysis, analysis_id)
-    if analysis is None or analysis.status in _FINAL:  # purged with its org, or already done
+    if analysis is None:  # purged with its org; the payload went with it (cascade)
+        return
+    if analysis.status in _FINAL:  # already done; drop any leftover input
+        _delete_payload(session, analysis_id)
         return
     org_id = analysis.org_id
     seq = (
@@ -144,6 +179,4 @@ def process(session: Session, analysis_id: UUID, runner: Runner = run_direct) ->
                 type(record_exc).__name__,
             )
     finally:
-        session.rollback()
-        session.execute(delete(AnalysisPayload).where(AnalysisPayload.analysis_id == analysis_id))
-        session.commit()
+        _delete_payload(session, analysis_id)

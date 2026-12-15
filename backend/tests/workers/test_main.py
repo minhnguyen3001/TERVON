@@ -8,10 +8,12 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 import tervon.workers.main as main_mod
+from tervon.core.config import Settings
 from tervon.db.models import Analysis, Organization
 from tervon.intake.types import InputType
 from tervon.workers.queue import enqueue
 from tervon.workers.runner import process as real_process
+from tervon.workers.runner import run_direct
 
 
 def _enqueue(db: Session, n: int) -> list[Any]:
@@ -35,7 +37,11 @@ def test_loop_survives_a_failing_job(
 
     monkeypatch.setattr(main_mod, "process", process)
     main_mod.run_worker(
-        lambda: Session(db_engine), threading.Event(), idle_seconds=0, max_iterations=3
+        lambda: Session(db_engine),
+        threading.Event(),
+        idle_seconds=0,
+        max_iterations=3,
+        runner=run_direct,
     )
     assert calls == ids
     db.expire_all()
@@ -82,3 +88,25 @@ def test_main_sigterm_sets_stop(monkeypatch: pytest.MonkeyPatch) -> None:
         for s, handler in saved.items():
             signal.signal(s, handler)
     assert seen == [True]
+
+
+def test_loop_reaps_stuck_jobs_on_each_purge_tick(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[float] = []
+
+    def fake_reap(session: Session, older_than_s: float) -> int:
+        calls.append(older_than_s)
+        return 0
+
+    monkeypatch.setattr(main_mod, "reap_stuck", fake_reap)
+    monkeypatch.setattr(main_mod, "get_settings", lambda: Settings(analysis_timeout_seconds=30))
+    clock = iter([0.0, 30.0, 61.0])
+    main_mod.run_worker(
+        lambda: Session(db_engine),
+        threading.Event(),
+        idle_seconds=0,
+        max_iterations=3,
+        clock=lambda: next(clock),
+    )
+    assert calls == [120.0, 120.0]  # at start and at 61s; 2 * timeout + 60

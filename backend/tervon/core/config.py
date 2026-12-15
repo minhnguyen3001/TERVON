@@ -46,7 +46,10 @@ class Settings(BaseSettings):
     # Extra browser origins (e.g. "https://app.example.com") allowed to send writes.
     allowed_origins: list[str] = []
     pow_difficulty_bits: int = Field(default=16, ge=8, le=28)
+    # "none" turns engine isolation off: local development on macOS only.
     isolation_mode: Literal["strict", "none"] = "strict"
+    # Address-space limit for each engine child process (enforced on Linux).
+    engine_memory_bytes: int = Field(default=512_000_000, ge=64_000_000)
 
     @model_validator(mode="after")
     def _refuse_dev_secret_in_production(self) -> Self:

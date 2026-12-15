@@ -27,6 +27,7 @@ def test_settings_defaults_match_spec(monkeypatch) -> None:  # type: ignore[no-u
     assert s.trusted_proxy_count == 0
     assert s.allowed_origins == []
     assert s.pow_difficulty_bits == 16
+    assert s.engine_memory_bytes == 512_000_000
 
 
 def test_settings_read_tervon_env_prefix(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -80,3 +81,11 @@ def test_random_secret_accepted_and_dev_default_fine_in_dev() -> None:
     s = Settings(_env_file=None, cookie_secure=True, server_secret=secrets.token_hex(32))
     assert s.cookie_secure
     assert Settings(_env_file=None, cookie_secure=False, server_secret=DEV_SERVER_SECRET)
+
+
+def test_engine_memory_bytes_lower_bound() -> None:
+    assert (
+        Settings(_env_file=None, engine_memory_bytes=64_000_000).engine_memory_bytes == 64_000_000
+    )
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, engine_memory_bytes=63_999_999)

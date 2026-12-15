@@ -1,8 +1,9 @@
 """The analysis job queue lives in the analysis table: status `queued` means waiting."""
 
+from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from tervon.db.models import Analysis, AnalysisEvent, AnalysisPayload
@@ -49,3 +50,44 @@ def claim_next(session: Session) -> Analysis | None:
     analysis.status = "running"
     session.commit()
     return analysis
+
+
+def reap_stuck(session: Session, older_than_s: float) -> int:
+    """Fail `running` analyses with no activity for `older_than_s` seconds (their worker died)
+    and delete their payloads. Commits. Returns how many were reaped.
+
+    There is no started-at column: activity is the newest AnalysisEvent time, falling back to
+    Analysis.created_at. A live worker emits an event at least once per engine, and each engine
+    is bounded by the analysis timeout. Not org-scoped, like claim_next."""
+    last_activity = func.coalesce(
+        select(func.max(AnalysisEvent.created_at))
+        .where(AnalysisEvent.analysis_id == Analysis.id)
+        .scalar_subquery(),
+        Analysis.created_at,
+    )
+    stmt = (
+        select(Analysis)
+        .where(
+            Analysis.status == "running",
+            last_activity < func.now() - timedelta(seconds=older_than_s),
+        )
+        .with_for_update(skip_locked=True)
+    )
+    stuck = list(session.scalars(stmt))
+    for analysis in stuck:
+        seq = session.scalar(
+            select(func.max(AnalysisEvent.seq)).where(AnalysisEvent.analysis_id == analysis.id)
+        )
+        session.add(
+            AnalysisEvent(
+                analysis_id=analysis.id,
+                seq=(seq or 0) + 1,
+                message="failed",
+                progress=analysis.progress,
+            )
+        )
+        analysis.status = "failed"
+        analysis.error = "worker stopped before finishing"
+        session.execute(delete(AnalysisPayload).where(AnalysisPayload.analysis_id == analysis.id))
+    session.commit()
+    return len(stuck)

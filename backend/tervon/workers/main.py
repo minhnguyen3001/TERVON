@@ -1,4 +1,8 @@
-"""The analysis worker. `python -m tervon.workers.main` runs it until SIGTERM or SIGINT."""
+"""The analysis worker. `python -m tervon.workers.main` runs it until SIGTERM or SIGINT.
+
+Engines run isolated per Settings.isolation_mode; "strict" needs Linux. On macOS run the worker
+with TERVON_ISOLATION_MODE=none (local development only: no network isolation).
+"""
 
 import logging
 import signal
@@ -9,15 +13,16 @@ from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
+from tervon.core.config import get_settings
 from tervon.db.session import get_engine
 from tervon.workers.purge import purge_expired
-from tervon.workers.queue import claim_next
-from tervon.workers.runner import Runner, process, run_direct
+from tervon.workers.queue import claim_next, reap_stuck
+from tervon.workers.runner import Runner, process, run_configured
 
 log = logging.getLogger(__name__)
 
 
-def run_once(session: Session, runner: Runner = run_direct) -> bool:
+def run_once(session: Session, runner: Runner = run_configured) -> bool:
     """Claim and process one job. Returns False when the queue was empty."""
     job = claim_next(session)
     if job is None:
@@ -33,7 +38,7 @@ def run_worker(
     idle_seconds: float = 1.0,
     purge_every_seconds: float = 60.0,
     max_iterations: int | None = None,
-    runner: Runner = run_direct,
+    runner: Runner = run_configured,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
     last_purge: float | None = None
@@ -47,6 +52,8 @@ def run_worker(
                 if last_purge is None or now - last_purge >= purge_every_seconds:
                     last_purge = now
                     purge_expired(session, datetime.now(UTC))
+                    # Past any live job's bound: each engine stops at the analysis timeout.
+                    reap_stuck(session, 2 * get_settings().analysis_timeout_seconds + 60)
                 busy = run_once(session, runner)
             except Exception as exc:  # one bad job or a DB blip must not stop the worker
                 session.rollback()

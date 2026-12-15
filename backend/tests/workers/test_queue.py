@@ -6,6 +6,8 @@ import pytest
 from sqlalchemy import Engine, func, select, text
 from sqlalchemy.orm import Session
 
+import tervon.workers.runner as runner_mod
+from tervon.core.config import Settings
 from tervon.db.models import (
     Analysis,
     AnalysisEvent,
@@ -21,8 +23,15 @@ from tervon.engines.base import Engine as DetectionEngine
 from tervon.intake.indicators import Indicator as IndicatorData
 from tervon.intake.indicators import IndicatorKind
 from tervon.intake.types import InputType
-from tervon.workers.queue import claim_next, enqueue
-from tervon.workers.runner import process
+from tervon.workers.isolation import AnalysisTimeout, EngineCrashed, IsolationUnavailable
+from tervon.workers.queue import claim_next, enqueue, reap_stuck
+from tervon.workers.runner import Runner, run_direct
+
+
+def process(session: Session, analysis_id: UUID, runner: Runner = run_direct) -> None:
+    """Task 10 tests run engines in-process; the isolated default is tested below."""
+    runner_mod.process(session, analysis_id, runner)
+
 
 SECRET = b"TOP-SECRET-CONTENT evil.example.test"
 SECRET_NAME = "secret-filename.eml"
@@ -283,3 +292,110 @@ def test_missing_analysis_returns_quietly(db: Session) -> None:
     db.commit()
     process(db, analysis_id)
     assert db.get(Analysis, analysis_id) is None
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed", "expired"])
+def test_finished_analysis_leftover_payload_is_deleted(db: Session, status: str) -> None:
+    _only(FakeEngine("one"))
+    analysis_id = _job(db)
+    other = _job(db)
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None
+    analysis.status = status
+    db.commit()
+    process(db, analysis_id)
+    assert db.get(AnalysisPayload, analysis_id) is None
+    assert db.get(AnalysisPayload, other) is not None  # only this analysis' payload
+    assert db.get(Analysis, analysis_id).status == status  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    ("exc", "error"),
+    [
+        (AnalysisTimeout(), "analysis timed out"),
+        (IsolationUnavailable(), "isolation unavailable"),
+        (EngineCrashed(-9), "engine one crashed"),
+    ],
+)
+def test_isolation_errors_use_fixed_messages(db: Session, exc: Exception, error: str) -> None:
+    _only(FakeEngine("one"))
+    analysis_id = _job(db)
+
+    def failing(engine: DetectionEngine, item: AnalysisInput) -> EngineResult:
+        raise exc
+
+    process(db, analysis_id, failing)
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None and analysis.status == "failed"
+    assert analysis.error == error
+    assert _payload_count(db) == 0
+
+
+def test_default_runner_is_isolated_and_uses_settings(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runner_mod, "get_settings", lambda: Settings(isolation_mode="none"))
+    analysis_id = _job(db, b"see https://evil.example.test/x")
+    runner_mod.process(db, analysis_id)  # built-in engine, real child process
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None and analysis.status == "succeeded"
+    assert {f.engine for f in db.scalars(select(Finding))} == {"indicator_inventory"}
+
+
+def test_default_runner_strict_without_isolation_fails_the_job(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runner_mod, "get_settings", lambda: Settings(isolation_mode="strict"))
+    monkeypatch.setattr("sys.platform", "darwin")
+    analysis_id = _job(db)
+    runner_mod.process(db, analysis_id)
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None and analysis.status == "failed"
+    assert analysis.error == "isolation unavailable"
+    assert _payload_count(db) == 0
+
+
+def _backdate(db: Session, analysis_id: UUID, seconds: int) -> None:
+    for table in ("analysis", "analysis_event"):
+        column = "id" if table == "analysis" else "analysis_id"
+        db.execute(
+            text(
+                f"UPDATE {table} SET created_at = now() - make_interval(secs => :s) "
+                f"WHERE {column} = :id"
+            ),
+            {"s": seconds, "id": analysis_id},
+        )
+    db.commit()
+
+
+def test_reap_stuck_fails_old_running_jobs_only(db: Session) -> None:
+    stuck_a = _job(db)  # each _job uses a new org: reaping works across orgs, like claim_next
+    stuck_b = _job(db)
+    fresh = _job(db)
+    queued = enqueue(db, _org(db), InputType.EMAIL, None, b"q").id
+    for analysis_id in (stuck_a, stuck_b, queued):
+        _backdate(db, analysis_id, 3600)
+
+    assert reap_stuck(db, older_than_s=120) == 2
+
+    for analysis_id in (stuck_a, stuck_b):
+        analysis = db.get(Analysis, analysis_id)
+        assert analysis is not None and analysis.status == "failed"
+        assert analysis.error == "worker stopped before finishing"
+        assert db.get(AnalysisPayload, analysis_id) is None
+        events = _events(db, analysis_id)
+        assert events[-1].message == "failed"
+        assert [e.seq for e in events] == list(range(1, len(events) + 1))
+    for analysis_id, status in ((fresh, "running"), (queued, "queued")):
+        analysis = db.get(Analysis, analysis_id)
+        assert analysis is not None and analysis.status == status
+        assert db.get(AnalysisPayload, analysis_id) is not None
+    assert reap_stuck(db, older_than_s=120) == 0
+
+
+def test_reap_stuck_uses_last_activity_not_creation(db: Session) -> None:
+    analysis_id = _job(db)
+    _backdate(db, analysis_id, 3600)
+    db.add(AnalysisEvent(analysis_id=analysis_id, seq=2, message="started", progress=5))
+    db.commit()  # a recent event: the job is still making progress
+    assert reap_stuck(db, older_than_s=120) == 0
