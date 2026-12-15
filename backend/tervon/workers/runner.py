@@ -1,0 +1,149 @@
+"""Run one claimed analysis: extract indicators, run the engines, save results, delete the input.
+
+The input is untrusted: nothing derived from it (bytes, filename, exception messages, which may
+echo it) goes into logs, events or Analysis.error. Those only get fixed phrases, engine names
+and exception type names.
+"""
+
+import logging
+from collections.abc import Callable
+from uuid import UUID
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from tervon.db.models import Analysis, AnalysisEvent, AnalysisPayload, Finding
+from tervon.db.models import Indicator as IndicatorRow
+from tervon.engines.base import AnalysisInput, Engine, EngineResult
+from tervon.engines.registry import engines_for
+from tervon.intake.indicators import Indicator, extract_indicators
+from tervon.intake.types import InputType
+from tervon.limits import FINDING_LIMITS as LIMITS
+
+log = logging.getLogger(__name__)
+
+# Runs one engine on one input. Task 11 swaps in the isolated child-process runner.
+Runner = Callable[[Engine, AnalysisInput], EngineResult]
+
+_FINAL = ("succeeded", "failed", "expired")
+_TEXT_LEN = 500  # Analysis.error and AnalysisEvent.message
+_KIND_LEN, _VALUE_LEN = 32, 2048  # Indicator.kind and Indicator.value
+
+
+def run_direct(engine: Engine, item: AnalysisInput) -> EngineResult:
+    return engine.analyze(item)
+
+
+class _EngineFailed(Exception):
+    def __init__(self, name: str, exc: Exception) -> None:
+        super().__init__(f"engine {name} failed: {type(exc).__name__}")
+
+
+def _cut(value: str | None, limit: int) -> str | None:
+    return None if value is None else value[:limit]
+
+
+def process(session: Session, analysis_id: UUID, runner: Runner = run_direct) -> None:
+    """Never raises for a bad input or a bad engine: the analysis ends `failed` instead.
+    The payload is deleted whatever happens."""
+    analysis = session.get(Analysis, analysis_id)
+    if analysis is None or analysis.status in _FINAL:  # purged with its org, or already done
+        return
+    org_id = analysis.org_id
+    seq = (
+        session.scalar(
+            select(func.max(AnalysisEvent.seq)).where(AnalysisEvent.analysis_id == analysis_id)
+        )
+        or 0
+    )
+
+    def emit(
+        message: str, progress: int, status: str | None = None, error: str | None = None
+    ) -> None:
+        nonlocal seq
+        seq += 1
+        progress = max(progress, analysis.progress)  # never goes backwards
+        session.add(
+            AnalysisEvent(
+                analysis_id=analysis_id, seq=seq, message=message[:_TEXT_LEN], progress=progress
+            )
+        )
+        analysis.progress = progress
+        if status is not None:
+            analysis.status = status
+            analysis.error = _cut(error, _TEXT_LEN)
+        session.commit()
+
+    try:
+        payload = session.get(AnalysisPayload, analysis_id)
+        if payload is None:
+            emit("failed", 0, "failed", "input no longer available")
+            return
+        emit("started", 5)
+        input_type = InputType(analysis.input_type)
+        found = extract_indicators(input_type, analysis.filename, payload.data)
+        item = AnalysisInput(input_type, analysis.filename, payload.data, tuple(found))
+        emit("indicators extracted", 10)
+
+        engines = engines_for(input_type)
+        results: list[tuple[Engine, EngineResult]] = []
+        indicators: dict[Indicator, None] = dict.fromkeys(found)
+        for i, engine in enumerate(engines):
+            emit(f"engine {engine.name} started", 10 + 80 * i // len(engines))
+            try:
+                result = runner(engine, item)
+            except Exception as exc:
+                raise _EngineFailed(engine.name, exc) from None
+            results.append((engine, result))
+            indicators.update(dict.fromkeys(result.indicators))
+            emit(f"engine {engine.name} finished", 10 + 80 * (i + 1) // len(engines))
+
+        emit("saving results", 95)
+        session.add_all(
+            Finding(
+                org_id=org_id,
+                analysis_id=analysis_id,
+                file_path=_cut(f.file_path, LIMITS["file_path"]),
+                line_start=f.line_start,
+                line_end=f.line_end,
+                category=f.category[: LIMITS["category"]],
+                cwe=_cut(f.cwe, LIMITS["cwe"]),
+                severity=str(f.severity),
+                prediction=_cut(f.prediction, LIMITS["prediction"]),
+                confidence=f.confidence,
+                evidence=f.evidence,
+                explanation=f.explanation,
+                remediation=f.remediation,
+                engine=engine.name[: LIMITS["engine"]],
+                engine_version=engine.version[: LIMITS["engine_version"]],
+            )
+            for engine, result in results
+            for f in result.findings
+        )
+        session.add_all(
+            IndicatorRow(
+                org_id=org_id,
+                analysis_id=analysis_id,
+                kind=str(i.kind)[:_KIND_LEN],
+                value=i.value[:_VALUE_LEN],
+            )
+            for i in indicators
+        )
+        emit("done", 100, "succeeded")
+    except Exception as exc:
+        error = str(exc) if isinstance(exc, _EngineFailed) else "analysis failed"
+        log.warning("analysis %s failed: %s", analysis_id, type(exc).__name__)
+        try:
+            session.rollback()
+            emit("failed", 0, "failed", error)
+        except Exception as record_exc:  # e.g. the org was purged meanwhile
+            session.rollback()
+            log.warning(
+                "analysis %s: could not record failure: %s",
+                analysis_id,
+                type(record_exc).__name__,
+            )
+    finally:
+        session.rollback()
+        session.execute(delete(AnalysisPayload).where(AnalysisPayload.analysis_id == analysis_id))
+        session.commit()

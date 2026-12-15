@@ -28,8 +28,19 @@ from tervon.db.models import (
     User,
 )
 from tervon.db.session import get_session
+from tervon.engines import registry
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _restore_registry() -> Iterator[None]:
+    """The engine registry is global; tests may clear or extend it, so put it back after."""
+    saved = dict(registry._ENGINES)
+    yield
+    registry._ENGINES.clear()
+    registry._ENGINES.update(saved)
+
 
 AlembicRunner = Callable[[str, str], None]
 
