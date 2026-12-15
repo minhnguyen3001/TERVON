@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
@@ -10,9 +10,16 @@ from sqlalchemy.orm import Session
 
 from tervon.core.security import token_hash
 from tervon.db.models import ApiKey, AuthSession, Organization, User
-from tervon.db.session import get_session
+from tervon.db.session import get_engine
 
 SESSION_COOKIE = "tervon_session"
+
+
+def get_session(request: Request) -> Iterator[Session]:
+    """One Session per request, on the database of the settings the app was created with."""
+    with Session(get_engine(request.app.state.settings.database_url)) as session:
+        yield session
+
 
 DbSession = Annotated[Session, Depends(get_session)]
 

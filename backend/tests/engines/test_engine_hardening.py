@@ -178,3 +178,14 @@ def test_is_registered() -> None:
     assert not is_registered("e1")
     register(_E())
     assert is_registered("e1")
+
+
+def test_importing_worker_does_not_load_web_framework() -> None:
+    code = (
+        "import tervon.workers.main, sys; "
+        "assert not any(m.split('.')[0] in ('fastapi', 'starlette') for m in sys.modules)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], cwd=BACKEND_DIR, capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr

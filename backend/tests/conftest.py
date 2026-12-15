@@ -14,6 +14,7 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session
 
 from tervon.api.app import create_app
+from tervon.api.deps import get_session
 from tervon.core.config import Settings
 from tervon.db.models import (
     Analysis,
@@ -27,7 +28,6 @@ from tervon.db.models import (
     Organization,
     User,
 )
-from tervon.db.session import get_session
 from tervon.engines import registry
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]

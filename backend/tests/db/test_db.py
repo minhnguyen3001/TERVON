@@ -124,8 +124,8 @@ def test_api_session_uses_the_apps_database_url() -> None:
     from types import SimpleNamespace
     from typing import Any
 
+    from tervon.api.deps import get_session
     from tervon.core.config import Settings
-    from tervon.db.session import get_session
 
     url = "postgresql+psycopg://someone:pw@db.invalid:5432/other"
     request: Any = SimpleNamespace(

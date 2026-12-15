@@ -134,3 +134,11 @@ def test_secret_is_stripped_and_unquoted_once() -> None:
     # Only one matching layer is removed; mismatched quotes are kept.
     assert _settings(server_secret="\"'x'\"").server_secret == "'x'"
     assert _settings(server_secret="\"x'").server_secret == "\"x'"
+
+
+def test_sse_stream_caps() -> None:
+    s = _settings()
+    assert (s.max_sse_streams_per_principal, s.max_sse_streams_total) == (5, 100)
+    for field in ("max_sse_streams_per_principal", "max_sse_streams_total"):
+        with pytest.raises(ValidationError):
+            _settings(**{field: 0})

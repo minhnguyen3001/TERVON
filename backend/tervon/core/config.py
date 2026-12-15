@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     hash_wait_seconds: float = Field(default=10.0, gt=0)
     # How often a live analysis event stream checks the database for new events.
     sse_poll_seconds: float = Field(default=0.5, gt=0)
+    # Open live event streams allowed per user and per process.
+    max_sse_streams_per_principal: int = Field(default=5, ge=1)
+    max_sse_streams_total: int = Field(default=100, ge=1)
     # Reverse proxies in front of the API; 0 = trust only the socket peer address.
     trusted_proxy_count: int = Field(default=0, ge=0)
     # Extra browser origins (e.g. "https://app.example.com") allowed to send writes.

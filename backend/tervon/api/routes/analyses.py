@@ -7,10 +7,13 @@ fetched or logged, and no error body echoes them. URLs are analysed as text, nev
 import json
 import logging
 import posixpath
+import threading
 import unicodedata
-from collections.abc import Iterator
+from asyncio import sleep
+from collections import Counter
+from collections.abc import AsyncIterator
 from datetime import datetime
-from time import monotonic, sleep
+from time import monotonic
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -119,7 +122,8 @@ def _clean_filename(raw: bytes | None) -> str | None:
     name = raw.decode("utf-8", errors="replace").replace("\\", "/")
     name = posixpath.basename(name)
     name = "".join(c for c in name if unicodedata.category(c) not in ("Cc", "Cf"))
-    return name.strip()[:_FILENAME_LEN] or None
+    name = name.strip()[:_FILENAME_LEN]
+    return None if name in ("", ".", "..") else name
 
 
 async def _read_capped(request: Request, cap: int) -> bytes:
@@ -180,13 +184,23 @@ def _classify(filename: str | None, data: bytes, is_url: bool, settings: Setting
 
 
 def _store(
-    db: Session,
-    principal: Principal,
-    settings: Settings,
-    filename: str | None,
-    data: bytes,
-    is_url: bool,
+    db: Session, principal: Principal, settings: Settings, content_type: str, body: bytes
 ) -> UUID:
+    """Parse, validate, classify and queue. CPU-bound: runs in the thread pool, never on the
+    event loop."""
+    media_type = content_type.partition(";")[0].strip().lower()
+    filename, is_url = None, False
+    if media_type == "multipart/form-data":
+        filename, data = _parse_multipart(content_type, body)
+    elif media_type == "application/json":
+        is_url, data = _parse_json(body)
+    else:
+        raise HTTPException(415, _BAD_BODY)
+    del body
+    if not data:
+        raise HTTPException(400, "Empty input")
+    if len(data) > settings.max_upload_bytes:
+        raise HTTPException(413, _TOO_LARGE)
     input_type = _classify(filename, data, is_url, settings)
     analysis = enqueue(db, principal.org_id, input_type, filename, data)
     audit(db, principal, "analysis.create", f"analysis:{analysis.id}")
@@ -201,20 +215,7 @@ async def submit_analysis(request: Request, principal: Submitter, db: DbSession)
     # Size cap before any parsing: a zip central directory can be a CPU/memory bomb.
     body = await _read_capped(request, settings.max_upload_bytes + _MULTIPART_SLACK)
     content_type = request.headers.get("content-type", "")
-    media_type = content_type.partition(";")[0].strip().lower()
-    filename, is_url = None, False
-    if media_type == "multipart/form-data":
-        filename, data = _parse_multipart(content_type, body)
-    elif media_type == "application/json":
-        is_url, data = _parse_json(body)
-    else:
-        raise HTTPException(415, _BAD_BODY)
-    del body
-    if not data:
-        raise HTTPException(400, "Empty input")
-    if len(data) > settings.max_upload_bytes:
-        raise HTTPException(413, _TOO_LARGE)
-    analysis_id = await run_in_threadpool(_store, db, principal, settings, filename, data, is_url)
+    analysis_id = await run_in_threadpool(_store, db, principal, settings, content_type, body)
     return AnalysisCreated(id=analysis_id)
 
 
@@ -274,56 +275,105 @@ def _start_seq(request: Request, after: int | None) -> int:
     return int(last) if last.isdigit() and len(last) < 10 else 0
 
 
+class StreamSlots:
+    """Counts open event streams per principal and in total (process memory)."""
+
+    def __init__(self, per_principal: int, total: int) -> None:
+        self._per_principal, self._total = per_principal, total
+        self._open: Counter[UUID] = Counter()
+        self._lock = threading.Lock()
+
+    def acquire(self, key: UUID) -> bool:
+        with self._lock:
+            if self._open[key] >= self._per_principal or self.active() >= self._total:
+                return False
+            self._open[key] += 1
+            return True
+
+    def release(self, key: UUID) -> None:
+        with self._lock:
+            self._open[key] -= 1
+            if self._open[key] <= 0:
+                del self._open[key]
+
+    def active(self) -> int:
+        return sum(self._open.values())
+
+
+def _poll(
+    db: Session, org_id: UUID, analysis_id: UUID, last: int
+) -> tuple[tuple[str, str | None] | None, list[tuple[int, str, int]]]:
+    """One short DB visit: (status, error) or None if gone, then events after `last`."""
+    try:
+        # Status first: once final, every event it wrote is already committed.
+        analysis = db.scalar(
+            scoped(select(Analysis).where(Analysis.id == analysis_id), Analysis, org_id)
+        )
+        state = None if analysis is None else (analysis.status, analysis.error)
+        events = [
+            (e.seq, e.message, e.progress)
+            for e in db.scalars(
+                select(AnalysisEvent)
+                .where(AnalysisEvent.analysis_id == analysis_id, AnalysisEvent.seq > last)
+                .order_by(AnalysisEvent.seq)
+                .limit(_EVENT_BATCH)
+            )
+        ]
+        return state, events
+    finally:
+        db.close()  # back to the pool between polls
+
+
+def _open_stream(db: Session, principal: Principal, analysis_id: UUID) -> None:
+    try:
+        _get_owned(db, principal, analysis_id)
+    finally:
+        db.close()  # no connection held while streaming
+
+
 @router.get("/{analysis_id}/events")
-def analysis_events(
+async def analysis_events(
     analysis_id: UUID,
     request: Request,
     principal: CurrentPrincipal,
     db: DbSession,
     after: Annotated[int | None, Query(ge=0, le=1_000_000)] = None,
 ) -> StreamingResponse:
-    """Server-Sent Events: one `progress` event per AnalysisEvent (id = seq), then `end`."""
-    _get_owned(db, principal, analysis_id)
-    db.close()  # no connection held while streaming; each poll below checks one out briefly
+    """Server-Sent Events: one `progress` event per AnalysisEvent (id = seq), then `end`.
+    Waits between polls on the event loop, so an idle stream holds no worker thread."""
+    await run_in_threadpool(_open_stream, db, principal, analysis_id)
     settings: Settings = request.app.state.settings
+    slots: StreamSlots = request.app.state.sse_slots
+    if not slots.acquire(principal.user_id):
+        raise HTTPException(429, "Too many open event streams", headers={"Retry-After": "5"})
     org_id, last = principal.org_id, _start_seq(request, after)
 
-    def stream() -> Iterator[str]:
+    async def stream() -> AsyncIterator[str]:
         nonlocal last
-        now = monotonic()
-        deadline = now + 2 * settings.analysis_timeout_seconds + 60
-        last_sent = now
-        while True:
-            try:
-                # Status first: once final, every event it wrote is already committed.
-                row = db.scalar(
-                    scoped(select(Analysis).where(Analysis.id == analysis_id), Analysis, org_id)
-                )
-                events = list(
-                    db.scalars(
-                        select(AnalysisEvent)
-                        .where(AnalysisEvent.analysis_id == analysis_id, AnalysisEvent.seq > last)
-                        .order_by(AnalysisEvent.seq)
-                        .limit(_EVENT_BATCH)
-                    )
-                )
-            finally:
-                db.close()  # back to the pool between polls
-            for e in events:
-                yield _frame("progress", {"message": e.message, "progress": e.progress}, e.seq)
-                last = e.seq
+        try:
             now = monotonic()
-            if events:
-                last_sent = now
-            if row is None:  # purged with its org
-                return
-            if len(events) < _EVENT_BATCH and (row.status in _FINAL or now >= deadline):
-                yield _frame("end", {"status": row.status, "error": row.error})
-                return
-            if now - last_sent >= _KEEPALIVE_SECONDS:
-                yield ": keep-alive\n\n"
-                last_sent = now
-            sleep(settings.sse_poll_seconds)
+            deadline = now + 2 * settings.analysis_timeout_seconds + 60
+            last_sent = now
+            while True:
+                state, events = await run_in_threadpool(_poll, db, org_id, analysis_id, last)
+                for seq, message, progress in events:
+                    yield _frame("progress", {"message": message, "progress": progress}, seq)
+                    last = seq
+                now = monotonic()
+                if events:
+                    last_sent = now
+                if state is None:  # purged with its org
+                    return
+                status, error = state
+                if len(events) < _EVENT_BATCH and (status in _FINAL or now >= deadline):
+                    yield _frame("end", {"status": status, "error": error})
+                    return
+                if now - last_sent >= _KEEPALIVE_SECONDS:
+                    yield ": keep-alive\n\n"
+                    last_sent = now
+                await sleep(settings.sse_poll_seconds)
+        finally:  # also runs when the client disconnects and the stream is cancelled
+            slots.release(principal.user_id)
 
     headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
     return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)

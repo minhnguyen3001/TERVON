@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import logging
@@ -10,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+import anyio.to_thread
 import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
@@ -461,7 +463,7 @@ def test_sse_stops_at_lifetime_bound_and_holds_no_connection(
     clock = [0.0]
     checked_out: list[int] = []
 
-    def fake_sleep(seconds: float) -> None:
+    async def fake_sleep(seconds: float) -> None:
         checked_out.append(db_engine.pool.checkedout())  # type: ignore[attr-defined]
         clock[0] += 20.0  # each poll "takes" 20 s: keep-alives and the lifetime bound kick in
 
@@ -501,3 +503,165 @@ def test_findings_ordered_by_severity_then_id(owner: TestClient, db: Session) ->
     findings = owner.get(f"{URL}/{analysis_id}").json()["findings"]
     assert [f["severity"] for f in findings] == ["CRITICAL", "HIGH", "LOW", "INFO"]
     assert findings[0]["cwe"] == "CWE-79" and findings[0]["line_start"] == 3
+
+
+# --- fix round 1 ---
+
+
+def _scope(path: str, cookie: str) -> dict[str, Any]:
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", b"testserver"), (b"cookie", f"tervon_session={cookie}".encode())],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+
+
+async def _asgi_get(
+    app: Any, path: str, cookie: str, stop: asyncio.Event, started: asyncio.Event | None = None
+) -> list[dict[str, Any]]:
+    """Raw ASGI GET; the client 'disconnects' once `stop` is set."""
+    sent: list[dict[str, Any]] = []
+    first = True
+
+    async def receive() -> dict[str, Any]:
+        nonlocal first
+        if first:
+            first = False
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await stop.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+        if started is not None and message["type"] == "http.response.body":
+            started.set()
+
+    await app(_scope(path, cookie), receive, send)
+    return sent
+
+
+def test_idle_streams_hold_no_pool_thread_and_release_slots_on_disconnect(
+    make_client: ClientFactory,
+) -> None:
+    n = 50  # more than anyio's 40 worker threads
+    client = make_client(
+        sse_poll_seconds=30, max_sse_streams_per_principal=n, max_sse_streams_total=n
+    )
+    register(client)
+    analysis_id = client.post(URL, json={"text": "never processed"}).json()["id"]
+    cookie = client.cookies["tervon_session"]
+    app: Any = client.app
+    slots = app.state.sse_slots
+
+    async def scenario() -> tuple[int, int, int]:
+        stop = asyncio.Event()
+        started = [asyncio.Event() for _ in range(n)]
+        streams = [
+            asyncio.create_task(_asgi_get(app, f"{URL}/{analysis_id}/events", cookie, stop, s))
+            for s in started
+        ]
+        await asyncio.wait_for(asyncio.gather(*(s.wait() for s in started)), 10)
+        await asyncio.sleep(0.2)  # let every first poll return its thread
+        active = slots.active()
+        borrowed = anyio.to_thread.current_default_thread_limiter().borrowed_tokens
+        # Every stream now waits 30 s for its next poll; a sync route must still answer at once.
+        sync = await asyncio.wait_for(_asgi_get(app, URL, cookie, asyncio.Event()), 3)
+        stop.set()
+        await asyncio.wait_for(asyncio.gather(*streams), 10)
+        status = next(m["status"] for m in sync if m["type"] == "http.response.start")
+        return active, borrowed, status
+
+    active, borrowed, status = asyncio.run(scenario())
+    assert active == n and borrowed == 0 and status == 200
+    assert slots.active() == 0
+
+
+def test_sse_stream_cap_429_and_release_after_finish(owner: TestClient, db_engine: Engine) -> None:
+    analysis_id = owner.post(URL, json={"text": "x"}).json()["id"]
+    run_worker(db_engine)
+    app: Any = owner.app
+    slots = app.state.sse_slots
+    me = owner.get("/api/v1/auth/me").json()
+    held = [slots.acquire(UUID(me["user_id"])) for _ in range(5)]  # default per-principal cap 5
+    assert all(held)
+    r = owner.get(f"{URL}/{analysis_id}/events")
+    assert r.status_code == 429 and r.json() == {"detail": "Too many open event streams"}
+    for _ in held:
+        slots.release(UUID(me["user_id"]))
+    assert owner.get(f"{URL}/{analysis_id}/events").status_code == 200
+    assert slots.active() == 0
+
+
+def test_sse_total_cap_429(make_client: ClientFactory) -> None:
+    client = make_client(max_sse_streams_total=1)
+    register(client)
+    analysis_id = client.post(URL, json={"text": "x"}).json()["id"]
+    app: Any = client.app
+    assert app.state.sse_slots.acquire(uuid4())  # someone else's stream
+    assert client.get(f"{URL}/{analysis_id}/events").status_code == 429
+
+
+def test_body_parsing_runs_off_the_event_loop(
+    owner: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tervon.api.routes.analyses as analyses_mod
+
+    threads: list[str] = []
+    real_multipart, real_json = analyses_mod._parse_multipart, analyses_mod._parse_json
+
+    def spy_multipart(*args: Any) -> Any:
+        threads.append(threading.current_thread().name)
+        return real_multipart(*args)
+
+    def spy_json(*args: Any) -> Any:
+        threads.append(threading.current_thread().name)
+        return real_json(*args)
+
+    monkeypatch.setattr(analyses_mod, "_parse_multipart", spy_multipart)
+    monkeypatch.setattr(analyses_mod, "_parse_json", spy_json)
+    loop_thread: list[str] = []
+    real_read = analyses_mod._read_capped
+
+    async def spy_read(*args: Any) -> Any:
+        loop_thread.append(threading.current_thread().name)
+        return await real_read(*args)
+
+    monkeypatch.setattr(analyses_mod, "_read_capped", spy_read)
+    assert upload(owner, b"data").status_code == 202
+    assert owner.post(URL, json={"text": "x"}).status_code == 202
+    assert len(threads) == 2 and len(loop_thread) == 2
+    assert loop_thread[0] not in threads
+
+
+def test_cross_site_upload_refused(owner: TestClient, db: Session) -> None:
+    files = {"file": ("a.bin", b"data", "application/octet-stream")}
+    for headers in ({"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}):
+        assert owner.post(URL, files=files, headers=headers).status_code == 403
+    assert count(db, Analysis) == 0
+
+
+def test_validation_errors_do_not_echo_input(owner: TestClient) -> None:
+    marker = "ECHO-ME-1234"
+    for r in (
+        owner.get(f"{URL}/{marker}"),
+        owner.get(URL, params={"limit": marker}),
+        owner.get(f"{URL}/{uuid4()}/events", params={"after": marker}),
+    ):
+        assert r.status_code == 422
+        assert r.json() == {"detail": "Invalid request"}
+        assert marker not in r.text
+
+
+@pytest.mark.parametrize("name", [".", "..", "a/..", " .. ", "‮.."])
+def test_dot_filenames_fall_back_to_no_name(owner: TestClient, name: str) -> None:
+    analysis_id = upload(owner, b"data", name).json()["id"]
+    assert owner.get(f"{URL}/{analysis_id}").json()["filename"] is None
