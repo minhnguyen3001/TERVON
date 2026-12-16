@@ -28,6 +28,8 @@ async def _purge_forever(purge: Callable[[], object], interval: float) -> None:
     the worker may all run it."""
     while True:
         try:
+            # to_thread cannot be cancelled mid-call: on shutdown the thread still finishes its
+            # one short transaction. Acceptable.
             await asyncio.to_thread(purge)
         except Exception as exc:  # a DB blip must not stop the timer or the API
             log.warning("purge failed: %s", type(exc).__name__)
@@ -37,13 +39,14 @@ async def _purge_forever(purge: Callable[[], object], interval: float) -> None:
 def create_app(
     settings: Settings | None = None,
     *,
-    purge: Callable[[], object] = purge_once,
+    purge: Callable[[], object] | None = None,
     purge_interval_seconds: float = 60.0,
 ) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Stale queued payloads go even when no worker runs.
-        task = asyncio.create_task(_purge_forever(purge, purge_interval_seconds))
+        job = purge or (lambda: purge_once(app.state.settings.database_url))
+        task = asyncio.create_task(_purge_forever(job, purge_interval_seconds))
         try:
             yield
         finally:

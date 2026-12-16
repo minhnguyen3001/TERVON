@@ -5,7 +5,8 @@ from tervon.core.config import Settings
 
 
 def test_health_ok() -> None:
-    r = TestClient(create_app()).get("/api/v1/health")
+    settings = Settings(_env_file=None, isolation_mode="strict")  # type: ignore[call-arg]
+    r = TestClient(create_app(settings)).get("/api/v1/health")
     assert r.status_code == 200
     assert r.json() == {"status": "ok", "service": "TERVON", "isolation": "strict"}
 

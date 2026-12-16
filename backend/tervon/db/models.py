@@ -5,6 +5,7 @@ from sqlalchemy import (
     CheckConstraint,
     Enum,
     ForeignKey,
+    Index,
     LargeBinary,
     String,
     Text,
@@ -86,7 +87,10 @@ class ApiKey(UUIDPk, Base):
 
 class Analysis(UUIDPk, Base):
     __tablename__ = "analysis"
-    __table_args__ = (CheckConstraint("progress BETWEEN 0 AND 100", name="progress_range"),)
+    __table_args__ = (
+        CheckConstraint("progress BETWEEN 0 AND 100", name="progress_range"),
+        Index("ix_analysis_org_id_started_at", "org_id", "started_at"),
+    )
 
     org_id: Mapped[uuid.UUID] = _org_fk()
     input_type: Mapped[str] = mapped_column(String(32))
@@ -98,6 +102,8 @@ class Analysis(UUIDPk, Base):
     # Short, content-free error summary; never raw input.
     error: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = _created_at()
+    # When a worker claimed it; the queue serves the org claimed longest ago first.
+    started_at: Mapped[datetime | None]
 
 
 class AnalysisPayload(Base):

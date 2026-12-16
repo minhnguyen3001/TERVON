@@ -2,7 +2,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import Engine, func, select, update
+from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.orm import Session
 
 import tervon.workers.purge as purge_mod
@@ -74,7 +74,7 @@ def test_purge_cli_prints_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seed_org(db, "demo", datetime.now(UTC) - timedelta(minutes=1))
-    monkeypatch.setattr(purge_mod, "get_engine", lambda: db_engine)
+    monkeypatch.setattr(purge_mod, "get_engine", lambda url=None: db_engine)
     purge_mod.main()
     assert capsys.readouterr().out.strip() == "1"
 
@@ -102,3 +102,17 @@ def test_purge_expires_old_queued_payloads_and_sets_expired(db: Session) -> None
         assert db.get(AnalysisPayload, kept) is not None
     assert {db.get(Analysis, i).status for i in (fresh, running)} == {"queued", "running"}  # type: ignore[union-attr]
     assert purge_expired(db, datetime.now(UTC)) == 0  # idempotent
+
+
+def test_concurrent_purge_returns_zero_without_blocking(
+    db_engine: Engine, db: Session, seed_org: SeedOrg
+) -> None:
+    doomed = seed_org(db, "demo", datetime.now(UTC) - timedelta(minutes=1)).id
+    with Session(db_engine) as other:
+        # Another purge is mid-transaction: it holds the purge lock.
+        assert other.scalar(select(func.pg_try_advisory_xact_lock(purge_mod.PURGE_LOCK_ID)))
+        db.execute(text("SET lock_timeout = '2s'"))
+        assert purge_expired(db, datetime.now(UTC)) == 0
+        assert db.get(Organization, doomed) is not None  # it did nothing
+        other.rollback()
+    assert purge_expired(db, datetime.now(UTC)) == 1

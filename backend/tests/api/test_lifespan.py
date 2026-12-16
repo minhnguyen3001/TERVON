@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+import tervon.api.app as app_mod
 from tervon.api.app import create_app
 from tervon.core.config import Settings
 from tervon.workers.purge import purge_expired
@@ -38,3 +39,19 @@ def test_api_lifespan_runs_purge(db_engine: Engine, caplog: pytest.LogCaptureFix
     assert len(calls) == stopped_at  # the timer stops with the app
     assert "RuntimeError" in caplog.text
     assert "secret-payload-xyz" not in caplog.text
+
+
+def test_default_purge_uses_the_apps_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "postgresql+psycopg://u:p@db.invalid/only-this-app"
+    seen = threading.Event()
+    urls: list[str] = []
+
+    def fake_purge_once(database_url: str) -> int:
+        urls.append(database_url)
+        seen.set()
+        return 0
+
+    monkeypatch.setattr(app_mod, "purge_once", fake_purge_once)
+    with TestClient(create_app(Settings(_env_file=None, database_url=url))):  # type: ignore[call-arg]
+        assert seen.wait(5)
+    assert set(urls) == {url}

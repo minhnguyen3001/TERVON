@@ -32,22 +32,32 @@ def enqueue(
 
 
 def claim_next(session: Session) -> Analysis | None:
-    """Take the oldest queued analysis of the org with the fewest running ones; mark it running.
-    Commits.
+    """Take the next queued analysis and mark it running. Commits.
 
-    Deliberately not org-scoped: the worker serves every org. SKIP LOCKED lets several workers
-    claim at once without ever getting the same job or waiting on each other. Fairness is
-    best-effort: concurrent claims read the running counts before either commits."""
-    running = aliased(Analysis)
+    Order: orgs with the fewest running analyses, then the org whose last claim is oldest
+    (never claimed first), so one org's flood cannot starve another even with one worker;
+    within an org, oldest first. Deliberately not org-scoped: the worker serves every org.
+    SKIP LOCKED lets several workers claim at once without ever getting the same job or
+    waiting on each other. Fairness is best-effort: concurrent claims read the counts and
+    claim times before either commits."""
+    other = aliased(Analysis)
     org_running = (
         select(func.count())
-        .where(running.org_id == Analysis.org_id, running.status == "running")
+        .where(other.org_id == Analysis.org_id, other.status == "running")
         .scalar_subquery()
+    )
+    org_last_claim = (
+        select(func.max(other.started_at)).where(other.org_id == Analysis.org_id).scalar_subquery()
     )
     stmt = (
         select(Analysis)
         .where(Analysis.status == "queued")
-        .order_by(org_running, Analysis.created_at, Analysis.id)
+        .order_by(
+            org_running,
+            org_last_claim.asc().nulls_first(),
+            Analysis.created_at,
+            Analysis.id,
+        )
         .limit(1)
         .with_for_update(skip_locked=True)
     )
@@ -56,6 +66,7 @@ def claim_next(session: Session) -> Analysis | None:
         session.rollback()
         return None
     analysis.status = "running"
+    analysis.started_at = func.now()
     # Starts the reaper's clock at the claim, not at enqueue (a long queue wait is not stuck).
     seq = session.scalar(
         select(func.max(AnalysisEvent.seq)).where(AnalysisEvent.analysis_id == analysis.id)
@@ -76,9 +87,9 @@ def reap_stuck(session: Session, older_than_s: float) -> int:
     """Fail `running` analyses with no activity for `older_than_s` seconds (their worker died)
     and delete their payloads. Commits. Returns how many were reaped.
 
-    There is no started-at column: activity is the newest AnalysisEvent time, falling back to
-    Analysis.created_at. A live worker emits an event at least once per engine, and each engine
-    is bounded by the analysis timeout. Not org-scoped, like claim_next."""
+    Activity is the newest AnalysisEvent time (started_at alone would miss progress), falling
+    back to Analysis.created_at. A live worker emits an event at least once per engine, and
+    each engine is bounded by the analysis timeout. Not org-scoped, like claim_next."""
     last_activity = func.coalesce(
         select(func.max(AnalysisEvent.created_at))
         .where(AnalysisEvent.analysis_id == Analysis.id)

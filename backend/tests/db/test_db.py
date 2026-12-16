@@ -79,6 +79,21 @@ def test_migration_0003_adds_finding_columns_and_downgrade(db: Session, alembic_
     assert not {"rule_id", "plain"} & columns()
 
 
+def test_migration_0004_adds_analysis_started_at_and_downgrade(db: Session, alembic_run) -> None:  # type: ignore[no-untyped-def]
+    def columns() -> set[str]:
+        return {c["name"] for c in inspect(db.connection()).get_columns("analysis")}
+
+    def indexes() -> set[str]:
+        return {i["name"] or "" for i in inspect(db.connection()).get_indexes("analysis")}
+
+    assert "started_at" in columns()
+    assert "ix_analysis_org_id_started_at" in indexes()
+    db.close()
+    alembic_run("downgrade", "0003")
+    assert "started_at" not in columns()
+    assert "ix_analysis_org_id_started_at" not in indexes()
+
+
 def test_delete_org_cascades_everything(db: Session, seed_org: SeedOrg) -> None:
     doomed, kept = seed_org(db), seed_org(db)
     db.delete(db.get(Organization, doomed.id))

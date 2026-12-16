@@ -501,3 +501,25 @@ def test_one_org_flood_does_not_starve_another(db_engine: Engine, db: Session) -
         first, second = claim_next(w1), claim_next(w2)
         assert first is not None and first.id in flood_ids
         assert second is not None and second.id == late
+
+
+def test_single_worker_round_robins_between_orgs(db: Session) -> None:
+    flood, other = _org(db), _org(db)
+    flood_ids = {enqueue(db, flood, InputType.EMAIL, None, bytes([i])).id for i in range(5)}
+    late = enqueue(db, other, InputType.EMAIL, None, b"late").id
+    order = []
+    # One worker: each job finishes before the next claim, so no org ever has one running.
+    while (job := claim_next(db)) is not None:
+        order.append(job.id)
+        job.status = "succeeded"
+        db.commit()
+    assert order[0] in flood_ids
+    assert order[1] == late  # the org served longest ago goes next, not after the flood
+    assert set(order[2:]) == flood_ids - {order[0]}
+
+
+def test_claim_sets_started_at(db: Session) -> None:
+    analysis = enqueue(db, _org(db), InputType.EMAIL, None, b"x")
+    assert analysis.started_at is None
+    claimed = claim_next(db)
+    assert claimed is not None and claimed.started_at is not None

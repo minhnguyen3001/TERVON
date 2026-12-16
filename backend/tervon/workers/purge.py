@@ -19,13 +19,18 @@ from tervon.db.session import get_engine
 RATE_WINDOW_RETENTION = timedelta(hours=2)
 # A queued analysis no worker took in this time is dropped with its untrusted payload.
 QUEUED_MAX_AGE = timedelta(seconds=3600)
+# Transaction-level advisory lock: one purge at a time across API processes and the worker.
+PURGE_LOCK_ID = 0x7E2F_0001
 
 
 def purge_expired(session: Session, now: datetime) -> int:
     """Delete expired demo orgs (the DB cascades to every row they own), expired
     sessions, and rate-limit/PoW-replay windows older than 2 hours; mark analyses queued for
     over an hour `expired` and delete their payloads. Commits. Returns the number of demo
-    orgs removed."""
+    orgs removed (0 when another purge holds the lock: it does the work)."""
+    if not session.scalar(select(func.pg_try_advisory_xact_lock(PURGE_LOCK_ID))):
+        session.rollback()
+        return 0
     orgs = session.execute(
         delete(Organization)
         .where(Organization.kind == "demo", Organization.expires_at <= now)
@@ -55,8 +60,8 @@ def purge_expired(session: Session, now: datetime) -> int:
     return len(orgs)
 
 
-def purge_once() -> int:
-    with Session(get_engine()) as session:
+def purge_once(database_url: str | None = None) -> int:
+    with Session(get_engine(database_url)) as session:
         return purge_expired(session, datetime.now(UTC))
 
 
