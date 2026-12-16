@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import SafeText from "./SafeText";
+import VerdictBanner, { isVerdict } from "./VerdictBanner";
 
 // Shapes of backend/tervon/api/routes/analyses.py (FindingOut, IndicatorOut, AnalysisOut).
 export type Finding = {
@@ -19,6 +20,9 @@ export type Finding = {
   file_path: string | null;
   line_start: number | null;
   line_end: number | null;
+  // Phishing rules only: the rule's name and its fixed plain-words sentence (null otherwise).
+  rule_id?: string | null;
+  plain?: string | null;
 };
 
 export type Analysis = {
@@ -34,6 +38,10 @@ export type Analysis = {
   // True when the API cut the list at its cap (1000) and more exist.
   findings_truncated: boolean;
   indicators_truncated: boolean;
+  // Set once the analysis succeeded (tervon.verdict); absent or null otherwise.
+  verdict?: string | null;
+  verdict_summary?: string | null;
+  did_not_check?: string[];
 };
 
 // Backend tervon.limits.SEVERITIES, most severe first.
@@ -52,34 +60,24 @@ function location(f: Finding): string | null {
 
 export default function ResultsView({ analysis, onReset }: { analysis: Analysis; onReset: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus(), []);
+  const banner = useRef<HTMLElement>(null);
+  const [open, setOpen] = useState(false);
+  // A finished result moves focus to its verdict banner; anything else to the results heading.
+  useEffect(() => (banner.current ?? heading.current)?.focus(), []);
 
   const failed = analysis.status === "failed" || analysis.status === "expired";
+  const verdict = !failed && isVerdict(analysis.verdict) ? analysis.verdict : null;
+  const notChecked = analysis.did_not_check ?? [];
   // Known severities in order, then anything unexpected so no finding is hidden.
   const order = [...SEVERITIES, ...new Set(analysis.findings.map((f) => f.severity).filter((s) => !SEVERITIES.includes(s)))];
   const groups = order
     .map((severity) => ({ severity, items: analysis.findings.filter((f) => f.severity === severity) }))
     .filter((g) => g.items.length > 0);
 
-  return (
-    <section aria-labelledby="results-heading" className="mt-6 space-y-6">
-      <h2 id="results-heading" ref={heading} tabIndex={-1} className="text-xl font-semibold">
-        Results
-      </h2>
-      <p className="text-sm text-muted">
-        Status: <SafeText value={analysis.status} /> · Input type: <SafeText value={analysis.input_type} />
-        {analysis.filename && (
-          <>
-            {" "}
-            · File: <SafeText value={analysis.filename} />
-          </>
-        )}
-      </p>
-      {failed && (
-        <p role="alert" className="text-danger">
-          <SafeText value={analysis.error ?? "The analysis did not finish."} />
-        </p>
-      )}
+  // With a verdict the full findings view sits behind "Show details"; without one (failed or older
+  // results) it is shown as it always was.
+  const findings = (
+    <>
       {!failed && groups.length === 0 && <p>No findings.</p>}
       {analysis.findings_truncated && (
         <p className="text-sm text-muted">
@@ -142,6 +140,61 @@ export default function ResultsView({ analysis, onReset }: { analysis: Analysis;
           </table>
         )}
       </section>
+    </>
+  );
+
+  return (
+    <section aria-labelledby="results-heading" className="mt-6 space-y-6">
+      <h2 id="results-heading" ref={heading} tabIndex={-1} className="text-xl font-semibold">
+        Results
+      </h2>
+      <p className="text-sm text-muted">
+        Status: <SafeText value={analysis.status} /> · Input type: <SafeText value={analysis.input_type} />
+        {analysis.filename && (
+          <>
+            {" "}
+            · File: <SafeText value={analysis.filename} />
+          </>
+        )}
+      </p>
+      {failed && (
+        <p role="alert" className="text-danger">
+          <SafeText value={analysis.error ?? "The analysis did not finish."} />
+        </p>
+      )}
+      {verdict && (
+        <>
+          <VerdictBanner ref={banner} verdict={verdict} summary={analysis.verdict_summary ?? null} />
+          {notChecked.length > 0 && (
+            <section aria-labelledby="not-checked-heading">
+              <h3 id="not-checked-heading" className="text-lg font-semibold">
+                What TERVON did not check
+              </h3>
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
+                {notChecked.map((item, n) => (
+                  <li key={n}>
+                    <SafeText value={item} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((o) => !o)}
+            className="rounded border border-field px-3 py-1.5 font-medium text-fg"
+          >
+            {open ? "Hide details" : "Show details"}
+          </button>
+          {open && (
+            <section aria-label="Details" className="space-y-6">
+              {findings}
+            </section>
+          )}
+        </>
+      )}
+      {!verdict && findings}
       <button type="button" onClick={onReset} className="rounded bg-accent px-3 py-1.5 font-medium text-bg">
         Analyze another
       </button>
@@ -159,6 +212,19 @@ function FindingCard({ finding: f }: { finding: Finding }) {
       <p className="mt-1 text-muted">
         <SafeText value={`${f.engine} ${f.engine_version}`} />
       </p>
+      {f.rule_id && (
+        <p className="mt-1 text-muted">
+          <span>Rule: </span>
+          <span>
+            <SafeText value={f.rule_id} />
+          </span>
+        </p>
+      )}
+      {f.plain && (
+        <p className="mt-2">
+          <SafeText value={f.plain} max={500} />
+        </p>
+      )}
       {where && (
         <p className="mt-1 font-mono text-muted break-all">
           <SafeText value={where} />

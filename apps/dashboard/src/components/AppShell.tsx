@@ -10,6 +10,7 @@ const NAV = [
   { href: "/", label: "Overview" },
   { href: "/analyze", label: "Analyze" },
   { href: "/samples", label: "Samples" },
+  { href: "/about", label: "About and limits" },
 ];
 
 type Session = "checking" | "signed-in" | "none" | "starting";

@@ -70,6 +70,8 @@ export function finding(over: Record<string, unknown> = {}) {
     file_path: null,
     line_start: null,
     line_end: null,
+    rule_id: null,
+    plain: null,
     ...over,
   };
 }

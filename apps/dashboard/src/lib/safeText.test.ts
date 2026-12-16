@@ -50,4 +50,17 @@ describe("safeText", () => {
   it("does not truncate when max is not reached", () => {
     expect(safeText("abc", { max: 3 })).toEqual({ text: "abc", truncated: false, length: 3 });
   });
+
+  it("test_safe_text_covers_invisible_letters", () => {
+    // Hangul fillers, braille blank, variation selectors (BMP and astral), combining grapheme joiner.
+    expect(safeText("a\u115Fb\u3164c\u2800d\u1160e\uFFA0f").text).toBe(
+      "a\\u115Fb\\u3164c\\u2800d\\u1160e\\uFFA0f",
+    );
+    expect(safeText("x\uFE0Fy\u{E0100}z\u034F").text).toBe("x\\uFE0Fy\\u{E0100}z\\u034F");
+    // A long run of combining marks: the first three stay, the rest are shown as escapes.
+    const run = safeText("e" + "\u0301".repeat(6)).text;
+    expect(run).toBe("e\u0301\u0301\u0301" + "\\u0301".repeat(3));
+    // Ordinary accents and short mark sequences are untouched.
+    expect(safeText("é e\u0301\u0323 हिन्दी").text).toBe("é e\u0301\u0323 हिन्दी");
+  });
 });
