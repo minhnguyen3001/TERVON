@@ -239,6 +239,18 @@ def test_deeply_nested_mime_is_bounded() -> None:
         f"--b{i}\nContent-Type: multipart/mixed; boundary=b{i + 1}\n\n" for i in range(20)
     )
     assert _truncated((head + shallow).encode()) == 1  # depth 20 > 10
+    # The stdlib parser costs lines x open boundaries before any depth check can run.
+    budget = Settings().analysis_timeout_seconds / 2
+    nested = "".join(
+        f"--b{i}\nContent-Type: multipart/mixed; boundary=b{i + 1}\n\n" for i in range(900)
+    )
+    for lines in (600_000, 5_000_000):  # 1.25 MB and about 10 MB
+        data = (head + nested + "x\n" * lines).encode()
+        t0 = time.monotonic()
+        assert _truncated(data) == 1
+        assert time.monotonic() - t0 < budget, lines
+    # Headers are still checked when the body is skipped.
+    assert "email.reply_to_mismatch" in _rules(("Reply-To: z@evil.test\n" + head + nested).encode())
 
 
 def test_too_many_parts_is_bounded() -> None:
@@ -293,6 +305,35 @@ def test_pathological_html_scans_linearly() -> None:
         t0 = time.monotonic()
         _run(text.encode(), FILE, "p.html")
         assert time.monotonic() - t0 < 5, chunk
+    # Many short text segments inside one open anchor (anchor text is capped at 2048 chars).
+    anchor = "<a href='https://e.test/'>" + "y<b>" * 500_000
+    for case in ((HTML_PAGE.format(anchor).encode(), FILE, "p.html"), (_html_mail(anchor), EMAIL,
+                 "x.eml")):  # fmt: skip
+        t0 = time.monotonic()
+        _run(*case)
+        assert time.monotonic() - t0 < 5, case[1]
+
+
+def test_total_body_text_across_parts_is_bounded() -> None:
+    budget = Settings().analysis_timeout_seconds / 2
+    page = "<a href='https://e.test/'>" + "y<b>" * 400_000  # 1.6 MB per part
+    parts = "".join(f"--B\nContent-Type: text/html\n\n{page}\n" for _ in range(6))
+    data = _eml(ctype="multipart/mixed; boundary=B", body=parts + "--B--\n")
+    t0 = time.monotonic()
+    assert _truncated(data) == 1  # 6 x 1.6 MB is past the 2 MB total
+    assert time.monotonic() - t0 < budget
+    small = "".join("--B\nContent-Type: text/html\n\n<p>hi</p>\n" for _ in range(6))
+    assert _truncated(_eml(ctype="multipart/mixed; boundary=B", body=small + "--B--\n")) == 0
+
+
+def test_hidden_frame_css_size_and_visibility() -> None:
+    for style in ("width:0", "height: 0px", "visibility:hidden", "WIDTH:0;HEIGHT:0"):
+        html = f'<iframe style="{style}" src="https://t.test/"></iframe>'
+        assert "html.hidden_frame" in _rules(_html_mail(html)), style
+    for style in ("width:600px;height:400px", "border:0", "min-width:0;width:100%",
+                  "visibility:visible"):  # fmt: skip
+        html = f'<iframe style="{style}" src="https://t.test/"></iframe>'
+        assert "html.hidden_frame" not in _rules(_html_mail(html)), style
 
 
 def test_invalid_encodings_do_not_crash() -> None:

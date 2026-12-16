@@ -26,7 +26,10 @@ MAX_HEADERS = 500
 MAX_HEADER_CHARS = 10_000
 MAX_DEPTH = 10
 MAX_PARTS = 200
-MAX_TEXT = 2 * 1024 * 1024  # bytes of one body part or HTML file
+MAX_TEXT = 2 * 1024 * 1024  # bytes of an HTML file, or of all body parts of one email together
+# The stdlib parser costs (lines x open boundaries) before any depth check can run (900 nested
+# parts and 600k lines took 29 s), so more boundary declarations than this skip the body.
+MAX_BOUNDARIES = 2 * MAX_DEPTH
 _MAX_ANCHOR_TEXT = 2048
 
 Hit = tuple[str, str]
@@ -86,6 +89,8 @@ def _email(data: bytes, hits: list[Hit], links: list[str]) -> None:
 
     parser = BytesParser(policy=policy.compat32)
     try:
+        if data.lower().count(b"boundary=") > MAX_BOUNDARIES:
+            raise RecursionError("too many MIME boundaries")
         msg = parser.parsebytes(data)
     except Exception:  # untrusted input; RecursionError past ~1000 nested parts
         hits.append(TRUNCATED)
@@ -161,6 +166,7 @@ def _walk(msg: "Message", hits: list[Hit], links: list[str], words: list[str]) -
 
     stack: list[tuple[Message, int]] = [(msg, 0)]
     parts = 0
+    budget = MAX_TEXT  # body text bytes left for all parts together
     while stack:
         part, depth = stack.pop()
         parts += 1
@@ -183,28 +189,30 @@ def _walk(msg: "Message", hits: list[Hit], links: list[str], words: list[str]) -
             hits.append(("email.risky_attachment", filename))
         ctype = part.get_content_type()
         if ctype == "text/html" or (ctype == "text/plain" and not filename):
-            text = _payload_text(part, hits)
+            text, used = _payload_text(part, hits, budget)
+            budget -= used
             if ctype == "text/html":
                 _scan_html(text, hits, links, words)
             else:
                 words.append(text)
 
 
-def _payload_text(part: "Message", hits: list[Hit]) -> str:
+def _payload_text(part: "Message", hits: list[Hit], budget: int) -> tuple[str, int]:
+    """The part's decoded text, at most `budget` bytes of it, and the bytes used."""
     try:
         raw = part.get_payload(decode=True)
         charset = part.get_content_charset() or "utf-8"
     except Exception:
-        return ""
+        return "", 0
     if not isinstance(raw, bytes):
-        return ""
-    if len(raw) > MAX_TEXT:
+        return "", 0
+    if len(raw) > budget:
         hits.append(TRUNCATED)
-        raw = raw[:MAX_TEXT]
+        raw = raw[: max(budget, 0)]
     try:
-        return raw.decode(charset, errors="replace")
+        return raw.decode(charset, errors="replace"), len(raw)
     except (LookupError, ValueError):  # unknown or non-text charset name such as rot13
-        return raw.decode("utf-8", errors="replace")
+        return raw.decode("utf-8", errors="replace"), len(raw)
 
 
 def _risky(filename: str) -> bool:
@@ -220,16 +228,19 @@ def _scan_html(text: str, hits: list[Hit], links: list[str], words: list[str] | 
     """Find anchors, forms and iframes in one forward pass. `words` (emails only) collects the
     visible text; a form is only a finding in an email, so it is checked only then."""
     anchor: list[str] | None = None
+    anchor_len = 0
     href = ""
     pos = 0
 
     def visible(segment: str) -> None:
+        nonlocal anchor_len
         if segment and (words is not None or anchor is not None):
             segment = html.unescape(segment)
             if words is not None:
                 words.append(segment)
-            if anchor is not None and sum(map(len, anchor)) < _MAX_ANCHOR_TEXT:
+            if anchor is not None and anchor_len < _MAX_ANCHOR_TEXT:
                 anchor.append(segment)
+                anchor_len += len(segment)
 
     while (i := text.find("<", pos)) >= 0:
         visible(text[pos:i])
@@ -266,7 +277,7 @@ def _scan_html(text: str, hits: list[Hit], links: list[str], words: list[str] | 
             _close_anchor(anchor, href, hits)
             anchor = None
             if not closing:
-                anchor, href = [], attrs.get("href", "").strip()
+                anchor, anchor_len, href = [], 0, attrs.get("href", "").strip()
                 if href.lower().startswith(("http://", "https://")):
                     links.append(href)
         elif closing:
@@ -286,8 +297,11 @@ def _scan_html(text: str, hits: list[Hit], links: list[str], words: list[str] | 
 
 def _hidden(attrs: dict[str, str]) -> bool:
     style = "".join(attrs.get("style", "").lower().split())
-    sizes = (attrs.get(k, "").strip().lower() for k in ("width", "height"))
-    return "display:none" in style or any(s in ("0", "0px") for s in sizes)
+    rules = dict(d.partition(":")[::2] for d in style.split(";"))  # last declaration wins
+    sizes = [attrs.get(k, "").strip().lower() for k in ("width", "height")]
+    sizes += [rules.get(k, "") for k in ("width", "height")]
+    hidden = rules.get("display") == "none" or rules.get("visibility") == "hidden"
+    return hidden or any(s in ("0", "0px") for s in sizes)
 
 
 def _close_anchor(anchor: list[str] | None, href: str, hits: list[Hit]) -> None:
