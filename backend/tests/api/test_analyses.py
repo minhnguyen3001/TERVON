@@ -127,7 +127,18 @@ def test_upload_returns_202_and_result_eventually(owner: TestClient, db_engine: 
         "file_path",
         "line_start",
         "line_end",
+        "rule_id",
+        "plain",
     } <= set(finding)
+
+
+def test_api_finding_includes_rule_id_and_plain_null_for_inventory(
+    owner: TestClient, db_engine: Engine
+) -> None:
+    r = upload(owner, b"see https://evil.example.test/x", "mail.eml")
+    run_worker(db_engine)
+    (finding,) = owner.get(f"{URL}/{r.json()['id']}").json()["findings"]
+    assert finding["rule_id"] is None and finding["plain"] is None
 
 
 def test_oversize_upload_413(make_client: ClientFactory) -> None:

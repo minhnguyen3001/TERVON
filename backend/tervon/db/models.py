@@ -141,6 +141,8 @@ class Finding(UUIDPk, Base):
     evidence: Mapped[str] = mapped_column(Text)
     explanation: Mapped[str] = mapped_column(Text)
     remediation: Mapped[str] = mapped_column(Text)
+    rule_id: Mapped[str | None] = mapped_column(String(FINDING_LIMITS["rule_id"]))
+    plain: Mapped[str | None] = mapped_column(Text)
     engine: Mapped[str] = mapped_column(String(FINDING_LIMITS["engine"]))
     engine_version: Mapped[str] = mapped_column(String(FINDING_LIMITS["engine_version"]))
     created_at: Mapped[datetime] = _created_at()

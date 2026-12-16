@@ -20,6 +20,7 @@ from tervon.engines.registry import engines_for
 from tervon.intake.indicators import Indicator, extract_indicators
 from tervon.intake.types import InputType
 from tervon.limits import FINDING_LIMITS as LIMITS
+from tervon.limits import MAX_PLAIN_CHARS
 from tervon.workers.isolation import (
     AnalysisTimeout,
     EngineCrashed,
@@ -161,6 +162,8 @@ def process(session: Session, analysis_id: UUID, runner: Runner = run_configured
                 evidence=f.evidence,
                 explanation=f.explanation,
                 remediation=f.remediation,
+                rule_id=_cut(f.rule_id, LIMITS["rule_id"]),
+                plain=_cut(f.plain, MAX_PLAIN_CHARS),
                 engine=engine.name[: LIMITS["engine"]],
                 engine_version=engine.version[: LIMITS["engine_version"]],
             )

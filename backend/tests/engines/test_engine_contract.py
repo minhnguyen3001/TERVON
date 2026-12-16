@@ -105,10 +105,29 @@ def test_field_lengths_validated() -> None:
         ("cwe", 32),
         ("prediction", 128),
         ("file_path", 1024),
+        ("rule_id", 64),
+        ("plain", 300),
     ]:
         _finding(**{field: "x" * limit})
         with pytest.raises(ValueError, match=field):
             _finding(**{field: "x" * (limit + 1)})
+
+
+def test_rule_id_and_plain_default_to_none() -> None:
+    f = _finding()
+    assert (f.rule_id, f.plain) == (None, None)
+
+
+def test_rule_id_over_64_chars_rejected() -> None:
+    assert _finding(rule_id="x" * 64).rule_id == "x" * 64
+    with pytest.raises(ValueError, match="rule_id"):
+        _finding(rule_id="x" * 65)
+
+
+def test_plain_over_300_chars_rejected() -> None:
+    assert _finding(plain="x" * 300).plain == "x" * 300
+    with pytest.raises(ValueError, match="plain"):
+        _finding(plain="x" * 301)
 
 
 def test_dataclasses_are_frozen() -> None:
