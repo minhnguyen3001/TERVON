@@ -1,0 +1,14 @@
+From: ExamplePay Billing <billing@mailer.example.net>
+Reply-To: payments@example.org
+To: customer@example.test
+Subject: Invoice 0000 from ExamplePay
+Message-ID: <synthetic-sample-0003@mailer.example.net>
+Date: Mon, 01 Jan 2024 09:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+SYNTHETIC SAMPLE: invented for demonstration. Not a real message.
+
+Please find invoice 0000 attached. Reply to this message to arrange payment.
+
+ExamplePay Billing

@@ -1,0 +1,13 @@
+From: Example Bank <alerts@examplebank.test>
+To: customer@example.test
+Subject: Your monthly statement is ready
+Message-ID: <synthetic-sample-0002@examplebank.test>
+Date: Mon, 01 Jan 2024 09:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>SYNTHETIC SAMPLE: invented for demonstration. Not a real message.</p>
+<p>Your statement is ready. Open it at
+<a href="https://examp1ebank.test/statement">www.examplebank.test</a></p>
+</body></html>

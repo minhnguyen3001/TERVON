@@ -8,6 +8,38 @@
     "synthetic": true
   },
   {
+    "id": "lookalike-link-email",
+    "title": "Email with a look-alike link",
+    "description": "A synthetic email from the fictional Example Bank whose link shows one address but leads to a look-alike host spelled with a 1 for an l. Every name and host is invented.",
+    "input_type": "email",
+    "filename": "lookalike-link.eml",
+    "synthetic": true
+  },
+  {
+    "id": "mismatched-sender-email",
+    "title": "Email with a mismatched sender",
+    "description": "A synthetic email whose sender name claims the fictional brand ExamplePay while the address and the reply address are on other invented hosts.",
+    "input_type": "email",
+    "filename": "mismatched-sender.eml",
+    "synthetic": true
+  },
+  {
+    "id": "login-form-email",
+    "title": "Email with a login form inside",
+    "description": "A synthetic email whose HTML body holds a sign-in form that would send a password to an invented host.",
+    "input_type": "email",
+    "filename": "login-form.eml",
+    "synthetic": true
+  },
+  {
+    "id": "clean-email",
+    "title": "Ordinary email",
+    "description": "A synthetic, ordinary newsletter from the fictional Example Pay with one link to its own invented host. No phishing rule should match it.",
+    "input_type": "email",
+    "filename": "clean.eml",
+    "synthetic": true
+  },
+  {
     "id": "url-list",
     "title": "List of suspicious-looking URLs",
     "description": "A synthetic list of URLs on reserved example hosts plus two documentation-range IP addresses. None of them is a real site.",

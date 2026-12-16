@@ -1,0 +1,16 @@
+From: Example Pay <support@examplepay.test>
+To: customer@example.test
+Subject: Sign in to keep your account
+Message-ID: <synthetic-sample-0004@examplepay.test>
+Date: Mon, 01 Jan 2024 09:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>SYNTHETIC SAMPLE: invented for demonstration. Not a real message.</p>
+<p>Sign in below to keep your account.</p>
+<form action="https://forms.example.test/collect" method="post">
+<input type="text" name="user"> <input type="password" name="password">
+<input type="submit" value="Sign in">
+</form>
+</body></html>

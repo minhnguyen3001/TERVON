@@ -35,6 +35,73 @@ _EML = (
     "Example Bank Security Team\r\n"
 )
 
+
+def _mail(headers: str, content_type: str, body: str) -> str:
+    """A one-part synthetic email: fixed headers, CRLF line ends."""
+    lines = [*headers.splitlines(), "Date: Mon, 01 Jan 2024 09:00:00 +0000", "MIME-Version: 1.0",
+             f"Content-Type: {content_type}; charset=utf-8", "", *body.splitlines()]  # fmt: skip
+    return "\r\n".join(lines) + "\r\n"
+
+
+# Example Bank and Example Pay are the fictional brands in engines/phishing/brands.json.
+_LOOKALIKE_EML = _mail(
+    "From: Example Bank <alerts@examplebank.test>\n"
+    "To: customer@example.test\n"
+    "Subject: Your monthly statement is ready\n"
+    "Message-ID: <synthetic-sample-0002@examplebank.test>",
+    "text/html",
+    "<html><body>\n"
+    "<p>SYNTHETIC SAMPLE: invented for demonstration. Not a real message.</p>\n"
+    "<p>Your statement is ready. Open it at\n"
+    '<a href="https://examp1ebank.test/statement">www.examplebank.test</a></p>\n'
+    "</body></html>",
+)
+
+_MISMATCHED_SENDER_EML = _mail(
+    "From: ExamplePay Billing <billing@mailer.example.net>\n"
+    "Reply-To: payments@example.org\n"
+    "To: customer@example.test\n"
+    "Subject: Invoice 0000 from ExamplePay\n"
+    "Message-ID: <synthetic-sample-0003@mailer.example.net>",
+    "text/plain",
+    "SYNTHETIC SAMPLE: invented for demonstration. Not a real message.\n"
+    "\n"
+    "Please find invoice 0000 attached. Reply to this message to arrange payment.\n"
+    "\n"
+    "ExamplePay Billing",
+)
+
+_LOGIN_FORM_EML = _mail(
+    "From: Example Pay <support@examplepay.test>\n"
+    "To: customer@example.test\n"
+    "Subject: Sign in to keep your account\n"
+    "Message-ID: <synthetic-sample-0004@examplepay.test>",
+    "text/html",
+    "<html><body>\n"
+    "<p>SYNTHETIC SAMPLE: invented for demonstration. Not a real message.</p>\n"
+    "<p>Sign in below to keep your account.</p>\n"
+    '<form action="https://forms.example.test/collect" method="post">\n'
+    '<input type="text" name="user"> <input type="password" name="password">\n'
+    '<input type="submit" value="Sign in">\n'
+    "</form>\n"
+    "</body></html>",
+)
+
+_CLEAN_EML = _mail(
+    "From: Example Pay <news@examplepay.test>\n"
+    "To: customer@example.test\n"
+    "Subject: Our new help pages\n"
+    "Message-ID: <synthetic-sample-0005@examplepay.test>",
+    "text/plain",
+    "SYNTHETIC SAMPLE: invented for demonstration. Not a real message.\n"
+    "\n"
+    "Hello,\n"
+    "\n"
+    "Our help pages have a new look. You can read them at https://www.examplepay.test/help\n"
+    "\n"
+    "Example Pay",
+)
+
 _URLS = (
     "# SYNTHETIC SAMPLE: invented URLs on reserved example hosts. Not real sites.\n"
     "http://login.example.test/account/verify\n"
@@ -49,15 +116,15 @@ _REPO = {
     "requirements.txt": "# SYNTHETIC SAMPLE repository\nexample-package==0.0.0\n",
     "app.py": (
         '"""SYNTHETIC SAMPLE: a tiny fake app. Not real code."""\n'
-        "from config import AWS_SECRET_KEY, DB_PASSWORD\n"
+        "from config import CLOUD_ACCESS_KEY, DB_PASSWORD\n"
         "\n"
         "\n"
         "def main():\n"
-        "    print('connecting with', AWS_SECRET_KEY, DB_PASSWORD)\n"
+        "    print('connecting with', CLOUD_ACCESS_KEY, DB_PASSWORD)\n"
     ),
     "config.py": (
         "# SYNTHETIC SAMPLE: the credentials below are fake and obviously invalid.\n"
-        'AWS_SECRET_KEY = "AKIAIOSFODNN7EXAMPLE-NOT-REAL"\n'
+        'CLOUD_ACCESS_KEY = "AKIAIOSFODNN7EXAMPLE-NOT-REAL"\n'
         'DB_PASSWORD = "not-a-real-password"\n'
         'API_URL = "http://api.example.test/v1"\n'
     ),
@@ -111,6 +178,10 @@ def build_all() -> dict[str, bytes]:
     """{file name in data/: bytes}"""
     return {
         "phishing.eml": _EML.encode(),
+        "lookalike-link.eml": _LOOKALIKE_EML.encode(),
+        "mismatched-sender.eml": _MISMATCHED_SENDER_EML.encode(),
+        "login-form.eml": _LOGIN_FORM_EML.encode(),
+        "clean.eml": _CLEAN_EML.encode(),
         "urls.txt": _URLS.encode(),
         "repo.zip": _zip(),
         "capture.pcap": _pcap(),

@@ -10,11 +10,13 @@ from sqlalchemy.orm import Session
 
 from tervon.core.security import hash_password
 from tervon.db.models import Analysis, AnalysisPayload, User
+from tervon.engines import register_builtin_engines
 from tervon.intake.archives import read_zip_safely
 from tervon.intake.detect import detect_input_type
 from tervon.intake.indicators import IndicatorKind, extract_indicators
 from tervon.intake.types import InputType
 from tervon.samples import build_samples, catalog
+from tervon.verdict import NO_RULE_MATCHED
 from tervon.workers.queue import claim_next
 from tervon.workers.runner import process, run_direct
 
@@ -45,7 +47,7 @@ def _count(db: Session, model: type[Any]) -> int:
 
 def test_manifest_entries_all_marked_synthetic() -> None:
     samples = catalog.load_samples()
-    assert len(samples) == 4
+    assert len(samples) == 8
     for s in samples.values():
         assert s.synthetic is True
         assert "synthetic" in s.description.lower()
@@ -60,10 +62,12 @@ def test_each_sample_detects_as_declared_type() -> None:
     assert types == {"email", "file", "repository", "network_capture"}
 
 
-def test_committed_sample_bytes_match_generator() -> None:
+def test_regenerated_bytes_identical() -> None:
     built = build_samples.build_all()
     assert built == build_samples.build_all()  # deterministic
-    for s in catalog.load_samples().values():
+    samples = catalog.load_samples().values()
+    assert set(built) == {s.filename for s in samples}
+    for s in samples:
         assert built[s.filename] == s.data, s.filename
 
 
@@ -71,6 +75,8 @@ def test_zip_sample_passes_the_safe_reader() -> None:
     repo = next(s for s in catalog.load_samples().values() if s.input_type == "repository")
     members = read_zip_safely(repo.data, 100, 1_000_000)
     assert any(b"EXAMPLE-NOT-REAL" in m for m in members.values())
+    assert any(b"CLOUD_ACCESS_KEY" in m for m in members.values())
+    assert not any(b"AWS_SECRET_KEY" in m for m in members.values())
 
 
 def _allowed_host(host: str) -> bool:
@@ -99,9 +105,10 @@ def _pcap_addresses(data: bytes) -> set[str]:
     return found
 
 
-def test_samples_contain_no_real_domains() -> None:
+def test_samples_still_contain_no_real_domains_and_scan_counts_hosts_above_zero() -> None:
     bad: list[str] = []
     for s in catalog.load_samples().values():
+        hosts = 0
         blobs = [s.data]
         if s.data.startswith(b"PK"):
             blobs = list(read_zip_safely(s.data, 100, 1_000_000).values())
@@ -109,12 +116,15 @@ def test_samples_contain_no_real_domains() -> None:
             for ind in extract_indicators(InputType.FILE, None, blob):
                 if ind.kind in (IndicatorKind.DOMAIN, IndicatorKind.EMAIL_ADDRESS):
                     host = ind.value.rpartition("@")[2]
+                    hosts += 1
                     if not _allowed_host(host):
                         bad.append(f"{s.id}: {ind.value}")
                 elif ind.kind == IndicatorKind.IPV4 and not _allowed_ip(ind.value):
                     bad.append(f"{s.id}: {ind.value}")
         if s.input_type == "network_capture":
             bad += [f"{s.id}: {a}" for a in _pcap_addresses(s.data) if not _allowed_ip(a)]
+        elif s.input_type == "email":  # the check must have seen hosts, not passed on none
+            assert hosts > 0, s.id
     assert not bad, f"samples must only use example.* / .test / .invalid / RFC 5737: {bad}"
 
 
@@ -135,7 +145,7 @@ def test_list_samples(owner: TestClient) -> None:
     r = owner.get(URL)
     assert r.status_code == 200
     items = r.json()
-    assert len(items) == 4
+    assert len(items) == 8
     for item in items:
         assert set(item) == {"id", "title", "description", "input_type", "synthetic"}
         assert item["synthetic"] is True
@@ -175,6 +185,45 @@ def test_each_sample_analysis_completes_via_pipeline(owner: TestClient, db_engin
         assert engines <= {"indicator_inventory", "phishing"}, sample_id
     with Session(db_engine) as session:
         assert _count(session, AnalysisPayload) == 0
+
+
+def _analyze(owner: TestClient, db_engine: Engine, sample_id: str) -> dict[str, Any]:
+    """Run one sample through intake_and_enqueue and process with the real engines."""
+    register_builtin_engines()
+    r = owner.post(f"{URL}/{sample_id}/analyze")
+    assert r.status_code == 202
+    with Session(db_engine) as session:
+        while (job := claim_next(session)) is not None:
+            process(session, job.id, run_direct)
+    done: dict[str, Any] = owner.get(f"/api/v1/analyses/{r.json()['id']}").json()
+    assert done["status"] == "succeeded", sample_id
+    return done
+
+
+@pytest.mark.parametrize(
+    ("sample_id", "expected"),
+    [
+        ("lookalike-link-email", {"url.brand_lookalike", "html.link_text_mismatch"}),
+        ("mismatched-sender-email", {"email.display_name_mismatch", "email.reply_to_mismatch"}),
+        ("login-form-email", {"html.form_in_email"}),
+    ],
+)
+def test_phishing_sample_triggers_expected_rule_ids(
+    owner: TestClient, db_engine: Engine, sample_id: str, expected: set[str]
+) -> None:
+    done = _analyze(owner, db_engine, sample_id)
+    found = {f["rule_id"] for f in done["findings"] if f["engine"] == "phishing"}
+    assert expected <= found, (sample_id, found)
+
+
+def test_clean_sample_has_no_phishing_findings_and_verdict_no_rule_matched(
+    owner: TestClient, db_engine: Engine
+) -> None:
+    done = _analyze(owner, db_engine, "clean-email")
+    assert [f for f in done["findings"] if f["engine"] == "phishing"] == []
+    assert done["verdict"] == "no_rule_matched"
+    assert NO_RULE_MATCHED in done["verdict_summary"]
+    assert done["did_not_check"]
 
 
 def test_viewer_cannot_analyze_a_sample(client: TestClient, db: Session) -> None:
