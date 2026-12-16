@@ -29,6 +29,7 @@ services:
       timeout: 5s
       retries: 30
     mem_limit: 1g
+    cpus: 1
     pids_limit: 200
     shm_size: 128m
 
@@ -45,6 +46,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
     mem_limit: 512m
+    cpus: 1
     pids_limit: 64
 
   api:

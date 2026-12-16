@@ -85,6 +85,19 @@ def test_strict_mode_blocks_network() -> None:
     assert result.findings[0].evidence == "ifaces=;connected=no"  # nothing up, no route out
 
 
+@linux_only
+@pytest.mark.skipif(
+    sys.platform == "linux" and os.getuid() == 0,
+    reason="a root parent maps to root in the child's user namespace; the worker runs non-root",
+)
+def test_strict_child_has_no_capabilities() -> None:
+    # `unshare -r` would make the child root with every capability in its namespace (netlink,
+    # nf_tables); mapping the current uid leaves it an ordinary user with none.
+    result = run_isolated("t_caps", ITEM, 20, 512 * MB, "strict", extra_modules=HELPERS)
+    zero = "0000000000000000"
+    assert result.findings[0].evidence == f"uid={os.getuid()};prm={zero};eff={zero}"
+
+
 def test_strict_unavailable_raises_not_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
     def no_popen(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("must not start a child")
@@ -97,6 +110,26 @@ def test_strict_unavailable_raises_not_falls_back(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr("shutil.which", lambda _: None)
     with pytest.raises(IsolationUnavailable):
         run_isolated("t_echo", ITEM, 20, 512 * MB, "strict", extra_modules=HELPERS)
+
+
+def test_strict_wrapper_maps_current_user_and_never_tries_root_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tried: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        tried.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/unshare")
+    monkeypatch.setattr("subprocess.run", fake_run)
+    iso._probe_unshare.cache_clear()
+    try:
+        assert iso._network_wrapper("strict") == ["/usr/bin/unshare", "--map-current-user", "--net"]
+    finally:
+        iso._probe_unshare.cache_clear()
+    assert [cmd[:3] for cmd in tried] == [["/usr/bin/unshare", "--map-current-user", "--net"]]
 
 
 def test_strict_refused_when_unshare_cannot_start(monkeypatch: pytest.MonkeyPatch) -> None:

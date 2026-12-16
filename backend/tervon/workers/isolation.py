@@ -7,7 +7,8 @@ rebuilds through the validating FindingData/EngineResult constructors. No pickle
 
 The child gets: an empty environment (no TERVON_* secrets), rlimits (address space, CPU seconds,
 no core dumps, no file writes, no new processes where the OS allows), its own session so a
-timeout kills the whole process group, and in `strict` mode its own empty network namespace.
+timeout kills the whole process group, and in `strict` mode its own empty network namespace
+(entered as its own uid, so it holds no capabilities).
 Child stdout/stderr content is never logged; errors carry only exit statuses.
 
 This module is also the child's entry point (`python -m tervon.workers.isolation`), so it must
@@ -110,22 +111,24 @@ def _is_linux() -> bool:
 
 @lru_cache
 def _probe_unshare(unshare: str) -> tuple[str, ...] | None:
-    """First `unshare` form that can start a process here, or None."""
-    for prefix in ((unshare, "--net"), (unshare, "-r", "--net")):
-        try:
-            done = subprocess.run(
-                [*prefix, sys.executable, "-c", ""],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=_CHILD_ENV,
-                timeout=10,
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if done.returncode == 0:
-            return prefix
-    return None
+    """The `unshare` prefix if it can start a process here, or None.
+
+    Own user + network namespace, mapping our own uid (util-linux >= 2.38). Never `-r`: that
+    makes the child root in its namespace with every capability there (netlink, nf_tables);
+    with the current uid mapped, exec leaves the child with no capabilities at all."""
+    prefix = (unshare, "--map-current-user", "--net")
+    try:
+        done = subprocess.run(
+            [*prefix, sys.executable, "-c", ""],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=_CHILD_ENV,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return prefix if done.returncode == 0 else None
 
 
 def _network_wrapper(mode: IsolationMode) -> list[str]:

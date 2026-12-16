@@ -148,6 +148,19 @@ class Proc(_Base):
         return _result(outcome)
 
 
+class Caps(_Base):
+    """Reports its uid and its permitted and effective capability sets."""
+
+    name = "t_caps"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        with open("/proc/self/status") as f:
+            caps = dict(
+                line.split(":\t", 1) for line in f.read().splitlines() if line.startswith("Cap")
+            )
+        return _result(f"uid={os.getuid()};prm={caps['CapPrm']};eff={caps['CapEff']}")
+
+
 class Cwd(_Base):
     """Reports its working directory and what is in it."""
 
@@ -159,6 +172,7 @@ class Cwd(_Base):
 
 for _engine in (
     Proc(),
+    Caps(),
     Cwd(),
     Echo(),
     Sleeper(),
