@@ -182,7 +182,7 @@ def test_import_registers_builtin_once() -> None:
     names = [e.name for e in engines_for(InputType.EMAIL)]
     assert names == ["indicator_inventory", "phishing"]
     assert get_engine("indicator_inventory").version == "0.1.0"
-    phishing = {InputType.URL, InputType.EMAIL, InputType.DOCUMENT, InputType.FILE}
+    phishing = {InputType.URL, InputType.EMAIL, InputType.DOCUMENT, InputType.FILE, InputType.PAGE}
     for t in InputType:
         expected = ["indicator_inventory", "phishing"] if t in phishing else ["indicator_inventory"]
         assert [e.name for e in engines_for(t)] == expected

@@ -10,3 +10,4 @@ class InputType(StrEnum):
     FILE = "file"
     REPOSITORY = "repository"
     NETWORK_CAPTURE = "network_capture"
+    PAGE = "page"  # a page URL plus derived form/link metadata (JSON), from the Chrome plug-in

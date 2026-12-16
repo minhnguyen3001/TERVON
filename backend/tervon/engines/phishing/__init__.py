@@ -3,7 +3,8 @@ No network, no database.
 
 Links come from the indicators extract_indicators already found (bounded); javascript: and data:
 links, which that extractor does not collect, are found by a separate linear scan of the same
-bounded text head. Email and HTML rules are in email_rules.py. Findings carry a rule id, fixed
+bounded text head. Email and HTML rules are in email_rules.py, page-feature rules in
+page_rules.py. Findings carry a rule id, fixed
 plain text and the offending value as evidence; confidence stays None (rules, not a model).
 """
 
@@ -12,6 +13,7 @@ from collections.abc import Iterator
 from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severity
 from tervon.engines.phishing.email_rules import email_html_rules
 from tervon.engines.phishing.links import url_rules
+from tervon.engines.phishing.page_rules import page_rules
 from tervon.engines.phishing.rules import REMEDIATION, RULES
 from tervon.intake.indicators import SCAN_BYTES, IndicatorKind, decode_text
 from tervon.intake.types import InputType
@@ -26,7 +28,9 @@ _QUOTES = str.maketrans({c: " " for c in "<>\"'`\x00"})
 class PhishingEngine:
     name = "phishing"
     version = "0.1.0"
-    input_types = frozenset({InputType.URL, InputType.EMAIL, InputType.DOCUMENT, InputType.FILE})
+    input_types = frozenset(
+        {InputType.URL, InputType.EMAIL, InputType.DOCUMENT, InputType.FILE, InputType.PAGE}
+    )
 
     def analyze(self, item: AnalysisInput) -> EngineResult:
         # Collect every hit (bounded: <=2000 URLs x 12 rules, script links capped below), then keep
@@ -35,9 +39,15 @@ class PhishingEngine:
         urls = dict.fromkeys(i.value for i in item.indicators if i.kind == IndicatorKind.URL)
         email_hits, body_links = email_html_rules(item)
         urls.update(dict.fromkeys(body_links[:_MAX_BODY_LINKS]))
+        page_hits: list[tuple[str, str]] = []
+        if item.input_type is InputType.PAGE:  # the page URL is checked even if not http(s)
+            page_hits, page_url = page_rules(item.data)
+            if page_url:
+                urls.setdefault(page_url)
         for url in urls:
             hits.update(dict.fromkeys((rule, url) for rule in url_rules(url)))
         hits.update(dict.fromkeys(email_hits))
+        hits.update(dict.fromkeys(page_hits))
         scripts: dict[tuple[str, str], None] = {}
         for token in _script_links(item.data):
             scripts.setdefault(("url.script_scheme", token))

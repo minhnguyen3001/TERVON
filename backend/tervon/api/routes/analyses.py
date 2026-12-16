@@ -14,13 +14,13 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from time import monotonic
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, StrictStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, model_validator
 from python_multipart.multipart import File, create_form_parser
 from sqlalchemy import case, select
 from sqlalchemy.orm import Session
@@ -57,6 +57,10 @@ _FILENAME_LEN = 255
 _TOO_LARGE = "Upload too large"
 _BAD_ARCHIVE = "Archive rejected: unsafe or malformed"
 _BAD_BODY = "Expected a multipart field 'file' or a JSON body with one of 'url' or 'text'"
+_BAD_PAGE = "Invalid page features"
+_MAX_PAGE_FEATURES = 32 * 1024  # bytes of the page_features JSON as sent (compact)
+_MAX_PAGE_URL = 2048  # longer tokens are never extracted as indicators
+_MAX_LINKS = 1_000_000
 
 
 class AnalysisCreated(BaseModel):
@@ -119,11 +123,48 @@ class AnalysisList(BaseModel):
     items: list[AnalysisSummary]
 
 
+class _PageForm(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    method: Literal["get", "post"]
+    action_same_registered_domain: bool
+    action_scheme: Literal["http", "https", "other"]
+    has_password_field: bool
+    field_types: list[
+        Literal["text", "password", "email", "tel", "hidden", "search", "number", "other"]
+    ] = Field(max_length=20)
+
+
+class PageFeatures(BaseModel):
+    """Derived page metadata from the Chrome plug-in: no title, text or URLs, by schema."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    forms: list[_PageForm] = Field(max_length=20)
+    link_count: int = Field(ge=0, le=_MAX_LINKS)
+    external_link_count: int = Field(ge=0, le=_MAX_LINKS)
+    has_hidden_frame: bool
+
+    @model_validator(mode="before")
+    @classmethod
+    def _size_cap(cls, data: Any) -> Any:
+        if len(json.dumps(data, separators=(",", ":"))) > _MAX_PAGE_FEATURES:
+            raise ValueError("page features too large")
+        return data
+
+    @model_validator(mode="after")
+    def _external_within_total(self) -> Self:
+        if self.external_link_count > self.link_count:
+            raise ValueError("more external links than links")
+        return self
+
+
 class _TextIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     url: StrictStr | None = None
     text: StrictStr | None = None
+    page_features: PageFeatures | None = None
 
 
 def _clean_filename(raw: bytes | None) -> str | None:
@@ -173,20 +214,35 @@ def _parse_multipart(content_type: str, body: bytes) -> tuple[str | None, bytes]
     return _clean_filename(upload.file_name), upload.file_object.read()
 
 
-def _parse_json(body: bytes) -> tuple[bool, bytes]:
-    """(is_url, data) from {"url": ...} or {"text": ...}."""
+def _parse_json(body: bytes) -> tuple[InputType | None, bytes]:
+    """(forced type, data) from {"url": ...}, {"text": ...} or {"url": ..., "page_features": ...}.
+    A page is stored as canonical JSON {"features", "url"}; the URL is never fetched."""
     try:
         parsed = _TextIn.model_validate_json(body)
-    except ValidationError:  # its message echoes the input
+    except ValidationError as exc:  # its message echoes the input: fixed messages only
+        if any(e["loc"][:1] == ("page_features",) for e in exc.errors(include_input=False)):
+            raise HTTPException(400, _BAD_PAGE) from None
         raise HTTPException(400, _BAD_BODY) from None
     if (parsed.url is None) == (parsed.text is None):
         raise HTTPException(400, _BAD_BODY)
-    value = parsed.url.strip() if parsed.url is not None else parsed.text
-    assert value is not None
-    return parsed.url is not None, value.encode()
+    if "page_features" in parsed.model_fields_set:
+        url = (parsed.url or "").strip()
+        if parsed.page_features is None:
+            raise HTTPException(400, _BAD_PAGE)
+        if not url or len(url) > _MAX_PAGE_URL:
+            raise HTTPException(400, _BAD_BODY)
+        page = {"features": parsed.page_features.model_dump(), "url": url}
+        canonical = json.dumps(page, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return InputType.PAGE, canonical.encode()
+    if parsed.url is not None:
+        return InputType.URL, parsed.url.strip().encode()
+    assert parsed.text is not None
+    return None, parsed.text.encode()
 
 
-def _classify(filename: str | None, data: bytes, is_url: bool, settings: Settings) -> InputType:
+def _classify(
+    filename: str | None, data: bytes, forced: InputType | None, settings: Settings
+) -> InputType:
     """Detect the type and validate archives. Caller enforced the size limit first."""
     # Magic bytes catch corrupt zips; looks_like_zip catches what detection itself would open
     # (zipfile accepts junk before the archive), so nothing is typed by an unchecked archive.
@@ -197,7 +253,7 @@ def _classify(filename: str | None, data: bytes, is_url: bool, settings: Setting
             )
         except (UnsafeArchive, UploadTooLarge):  # never log or return its cause: names inside
             raise HTTPException(400, _BAD_ARCHIVE) from None
-    return InputType.URL if is_url else detect_input_type(filename, data)
+    return forced or detect_input_type(filename, data)
 
 
 def intake_and_enqueue(
@@ -206,7 +262,7 @@ def intake_and_enqueue(
     settings: Settings,
     filename: str | None,
     data: bytes,
-    is_url: bool = False,
+    forced: InputType | None = None,
 ) -> UUID:
     """The one intake path (uploads and samples): size limit, archive check, type detection,
     queue, audit. CPU-bound: call it from the thread pool, never on the event loop."""
@@ -214,7 +270,7 @@ def intake_and_enqueue(
         raise HTTPException(400, "Empty input")
     if len(data) > settings.max_upload_bytes:
         raise HTTPException(413, _TOO_LARGE)
-    input_type = _classify(filename, data, is_url, settings)
+    input_type = _classify(filename, data, forced, settings)
     analysis = enqueue(db, principal.org_id, input_type, filename, data)
     audit(db, principal, "analysis.create", f"analysis:{analysis.id}")
     db.commit()
@@ -226,15 +282,15 @@ def _store(
 ) -> UUID:
     """Parse an upload body, then intake it. Runs in the thread pool."""
     media_type = content_type.partition(";")[0].strip().lower()
-    filename, is_url = None, False
+    filename, forced = None, None
     if media_type == "multipart/form-data":
         filename, data = _parse_multipart(content_type, body)
     elif media_type == "application/json":
-        is_url, data = _parse_json(body)
+        forced, data = _parse_json(body)
     else:
         raise HTTPException(415, _BAD_BODY)
     del body
-    return intake_and_enqueue(db, principal, settings, filename, data, is_url)
+    return intake_and_enqueue(db, principal, settings, filename, data, forced)
 
 
 @router.post("", status_code=202)

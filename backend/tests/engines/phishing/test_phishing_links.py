@@ -298,7 +298,7 @@ def test_engine_satisfies_contract_and_registers() -> None:
     assert isinstance(engine, Engine)
     assert (engine.name, engine.version) == ("phishing", "0.1.0")
     assert engine.input_types == frozenset(
-        {InputType.URL, InputType.EMAIL, InputType.DOCUMENT, InputType.FILE}
+        {InputType.URL, InputType.EMAIL, InputType.DOCUMENT, InputType.FILE, InputType.PAGE}
     )
     tervon.engines.register_builtin_engines()
     assert "phishing" in [e.name for e in engines_for(InputType.EMAIL)]

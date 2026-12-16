@@ -143,6 +143,29 @@ RULES: dict[str, Rule] = {
         "The content loads another web page in an invisible frame.",
         "An iframe has zero width or height, or is styled display:none.",
     ),
+    "page.password_form_cross_domain": Rule(
+        Severity.HIGH,
+        "The page asks for a password but sends it to a different website.",
+        "A form with a password field submits to a registered domain other than the page's own "
+        "(as reported by the TERVON plug-in).",
+    ),
+    "page.password_form_http": Rule(
+        Severity.HIGH,
+        "The page asks for a password and sends it without an encrypted connection.",
+        "A form with a password field submits over plain http (as reported by the TERVON plug-in).",
+    ),
+    "page.hidden_frame": Rule(
+        Severity.MEDIUM,
+        "The page loads another web page in an invisible frame.",
+        "The page has a hidden or zero-size frame (as reported by the TERVON plug-in).",
+    ),
+    "page.mostly_external_links": Rule(
+        Severity.LOW,
+        "Most links on the page go to other websites. Copied sign-in pages often look like this, "
+        "but so do many normal pages, so on its own it is a weak sign.",
+        "At least 10 links, and at least 80 percent of them point to a registered domain other "
+        "than the page's own (as reported by the TERVON plug-in).",
+    ),
     "email.truncated": Rule(
         Severity.INFO,
         "Part of this input was too large or too deeply nested to check, so that part was skipped.",
