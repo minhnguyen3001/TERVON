@@ -12,6 +12,7 @@ FINDING_LIMITS: dict[str, int] = {
     "cwe": 32,
     "prediction": 128,
     "file_path": 1024,
+    "rule_id": 64,
     "engine": 64,
     "engine_version": 32,
 }
@@ -20,3 +21,4 @@ FINDING_LIMITS: dict[str, int] = {
 MAX_EVIDENCE_CHARS = 10_000
 MAX_EXPLANATION_CHARS = 4_000
 MAX_REMEDIATION_CHARS = 4_000
+MAX_PLAIN_CHARS = 300

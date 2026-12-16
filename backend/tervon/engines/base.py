@@ -16,6 +16,7 @@ from tervon.limits import (
     FINDING_LIMITS,
     MAX_EVIDENCE_CHARS,
     MAX_EXPLANATION_CHARS,
+    MAX_PLAIN_CHARS,
     MAX_REMEDIATION_CHARS,
 )
 
@@ -24,6 +25,7 @@ _TEXT_LIMITS = {
     "evidence": MAX_EVIDENCE_CHARS,
     "explanation": MAX_EXPLANATION_CHARS,
     "remediation": MAX_REMEDIATION_CHARS,
+    "plain": MAX_PLAIN_CHARS,
 }
 
 
@@ -72,6 +74,8 @@ class FindingData:
     file_path: str | None = None
     line_start: int | None = None
     line_end: int | None = None
+    rule_id: str | None = None
+    plain: str | None = None
 
     def __post_init__(self) -> None:
         try:

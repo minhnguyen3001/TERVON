@@ -46,6 +46,8 @@ class Echo(_Base):
             file_path="a/b.py",
             line_start=3,
             line_end=4,
+            rule_id="test.rule",
+            plain="A plain sentence.",
         )
         return EngineResult(
             findings=(finding,), indicators=(Indicator(IndicatorKind.DOMAIN, "x.test"),)

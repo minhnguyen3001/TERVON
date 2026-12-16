@@ -38,6 +38,11 @@ def run(name: str, timeout_s: float = 20, memory: int = 512 * MB, **kw: Any) -> 
     return run_isolated(name, ITEM, timeout_s, memory, "none", extra_modules=HELPERS, **kw)
 
 
+def test_rule_id_and_plain_roundtrip_through_child() -> None:
+    (f,) = run("t_echo").findings
+    assert (f.rule_id, f.plain) == ("test.rule", "A plain sentence.")
+
+
 def test_normal_engine_result_roundtrips() -> None:
     result = run("t_echo")
     (f,) = result.findings

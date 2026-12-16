@@ -47,17 +47,27 @@ class FakeEngine:
         findings: int = 1,
         indicators: tuple[IndicatorData, ...] = (),
         boom: bool = False,
+        rule_id: str | None = None,
+        plain: str | None = None,
     ) -> None:
         self.name = name
         self.findings = findings
         self.indicators = indicators
         self.boom = boom
+        self.rule_id = rule_id
+        self.plain = plain
 
     def analyze(self, item: AnalysisInput) -> EngineResult:
         if self.boom:
             raise RuntimeError(item.data.decode())  # the message echoes input content
         finding = FindingData(
-            category="test", severity=Severity.LOW, evidence="e", explanation="x", remediation="r"
+            category="test",
+            severity=Severity.LOW,
+            evidence="e",
+            explanation="x",
+            remediation="r",
+            rule_id=self.rule_id,
+            plain=self.plain,
         )
         return EngineResult(findings=(finding,) * self.findings, indicators=self.indicators)
 
@@ -168,6 +178,21 @@ def test_process_saves_findings_and_indicators_scoped_to_org(db: Session) -> Non
     assert "evil.example.test" in values
     assert list(db.scalars(scoped(select(Finding), Finding, other_org))) == []
     assert list(db.scalars(scoped(select(Indicator), Indicator, other_org))) == []
+
+
+def test_finding_row_stores_rule_id_and_plain(db: Session) -> None:
+    _only(FakeEngine("one", rule_id="link.userinfo", plain="This link hides its real address."))
+    analysis_id = _job(db)
+    process(db, analysis_id)
+    (row,) = db.scalars(select(Finding))
+    assert (row.rule_id, row.plain) == ("link.userinfo", "This link hides its real address.")
+
+
+def test_finding_row_without_rule_id_and_plain_is_null(db: Session) -> None:
+    _only(FakeEngine("one"))
+    process(db, _job(db))
+    (row,) = db.scalars(select(Finding))
+    assert (row.rule_id, row.plain) == (None, None)
 
 
 def test_payload_deleted_on_success(db: Session) -> None:

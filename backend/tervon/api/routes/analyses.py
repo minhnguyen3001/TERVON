@@ -76,6 +76,8 @@ class FindingOut(BaseModel):
     evidence: str
     explanation: str
     remediation: str
+    rule_id: str | None
+    plain: str | None
     file_path: str | None
     line_start: int | None
     line_end: int | None

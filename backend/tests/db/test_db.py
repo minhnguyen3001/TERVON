@@ -69,6 +69,16 @@ def test_migration_0002_indexes_and_downgrade(db: Session, alembic_run) -> None:
     db.commit()
 
 
+def test_migration_0003_adds_finding_columns_and_downgrade(db: Session, alembic_run) -> None:  # type: ignore[no-untyped-def]
+    def columns() -> set[str]:
+        return {c["name"] for c in inspect(db.connection()).get_columns("finding")}
+
+    assert {"rule_id", "plain"} <= columns()
+    db.close()
+    alembic_run("downgrade", "0002")
+    assert not {"rule_id", "plain"} & columns()
+
+
 def test_delete_org_cascades_everything(db: Session, seed_org: SeedOrg) -> None:
     doomed, kept = seed_org(db), seed_org(db)
     db.delete(db.get(Organization, doomed.id))
