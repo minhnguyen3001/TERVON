@@ -33,6 +33,7 @@ describe("AppShell", () => {
       ["Overview", "/"],
       ["Analyze", "/analyze"],
       ["Samples", "/samples"],
+      ["About and limits", "/about"],
     ]);
     expect(nav.textContent).not.toMatch(/phishing|codebase|network|malware|threat/i);
   });

@@ -44,4 +44,4 @@ backend test fails if the two drift apart.
 
 Dark neutral base with one accent, defined as Tailwind theme tokens in `src/app/globals.css`.
 WCAG contrast: text `fg` on `bg` 15.3:1, `muted` on `surface` 7.4:1, `accent` on `bg` 9.6:1,
-`bg` label on `accent` button 9.6:1, `danger` on `surface` 7.2:1, form field border 3.7:1.
+`bg` label on `accent` button 9.6:1, `danger` on `surface` 7.2:1, `warn` on `surface` 9.3:1, form field border 3.7:1.

@@ -1,0 +1,45 @@
+import type { Ref } from "react";
+import SafeText from "./SafeText";
+
+export type Verdict = "dangerous" | "suspicious" | "no_rule_matched";
+
+// Fixed titles. Never the word "safe" here: a clean result only says no rule matched.
+const LEVELS: Record<Verdict, { title: string; border: string }> = {
+  dangerous: { title: "This looks dangerous", border: "border-danger" },
+  suspicious: { title: "This looks suspicious", border: "border-warn" },
+  no_rule_matched: { title: "No rule matched", border: "border-accent" },
+};
+
+export function isVerdict(v: unknown): v is Verdict {
+  return typeof v === "string" && Object.hasOwn(LEVELS, v);
+}
+
+/** The result's headline. Focus lands here when a finished result arrives. */
+export default function VerdictBanner({
+  verdict,
+  summary,
+  ref,
+}: {
+  verdict: Verdict;
+  summary: string | null;
+  ref?: Ref<HTMLElement>;
+}) {
+  const { title, border } = LEVELS[verdict];
+  return (
+    <section
+      ref={ref}
+      tabIndex={-1}
+      aria-labelledby="verdict-title"
+      className={`rounded border border-l-8 ${border} bg-surface p-4`}
+    >
+      <h3 id="verdict-title" className="text-xl font-semibold">
+        {title}
+      </h3>
+      {summary && (
+        <p className="mt-2">
+          <SafeText value={summary} max={500} />
+        </p>
+      )}
+    </section>
+  );
+}
