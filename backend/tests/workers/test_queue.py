@@ -478,3 +478,26 @@ def test_event_written_elsewhere_does_not_collide(db_engine: Engine, db: Session
     assert analysis is not None and analysis.status == "succeeded"
     seqs = [e.seq for e in _events(db, analysis_id)]
     assert seqs == list(range(1, len(seqs) + 1))
+
+
+def test_claim_next_prefers_org_with_fewer_running(db: Session) -> None:
+    busy, idle = _org(db), _org(db)
+    enqueue(db, busy, InputType.EMAIL, None, b"1")
+    assert claim_next(db) is not None  # busy now has one running analysis
+    older = enqueue(db, busy, InputType.EMAIL, None, b"2").id
+    newer = enqueue(db, idle, InputType.EMAIL, None, b"3").id
+    got = claim_next(db)
+    assert got is not None and got.id == newer
+    got = claim_next(db)
+    assert got is not None and got.id == older  # ties (one running each) go oldest first
+
+
+def test_one_org_flood_does_not_starve_another(db_engine: Engine, db: Session) -> None:
+    flood, other = _org(db), _org(db)
+    flood_ids = {enqueue(db, flood, InputType.EMAIL, None, bytes([i])).id for i in range(10)}
+    late = enqueue(db, other, InputType.EMAIL, None, b"late").id
+    # Two workers claim while the first job is still running: the second gets the other org.
+    with Session(db_engine) as w1, Session(db_engine) as w2:
+        first, second = claim_next(w1), claim_next(w2)
+        assert first is not None and first.id in flood_ids
+        assert second is not None and second.id == late

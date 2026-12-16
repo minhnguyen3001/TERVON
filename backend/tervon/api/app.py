@@ -1,6 +1,8 @@
+import asyncio
+import contextlib
 import logging
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -10,14 +12,46 @@ from tervon.api.csrf import origin_check
 from tervon.api.routes import analyses, api_keys, auth, dashboard, demo, health, samples
 from tervon.api.routes.analyses import StreamSlots
 from tervon.core.config import Settings, get_settings
+from tervon.workers.purge import purge_once
 
 log = logging.getLogger("tervon.api")
 
-SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY"}
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    app = FastAPI(title="TERVON API")
+async def _purge_forever(purge: Callable[[], object], interval: float) -> None:
+    """Purge now and then every `interval` seconds; idempotent, so several API processes and
+    the worker may all run it."""
+    while True:
+        try:
+            await asyncio.to_thread(purge)
+        except Exception as exc:  # a DB blip must not stop the timer or the API
+            log.warning("purge failed: %s", type(exc).__name__)
+        await asyncio.sleep(interval)
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    purge: Callable[[], object] = purge_once,
+    purge_interval_seconds: float = 60.0,
+) -> FastAPI:
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Stale queued payloads go even when no worker runs.
+        task = asyncio.create_task(_purge_forever(purge, purge_interval_seconds))
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    app = FastAPI(title="TERVON API", lifespan=lifespan)
     app.state.settings = settings = settings or get_settings()
     # Bounds concurrent Argon2 work (sync routes run in a thread pool).
     app.state.hash_slots = threading.BoundedSemaphore(settings.max_concurrent_hashes)

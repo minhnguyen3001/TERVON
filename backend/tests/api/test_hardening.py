@@ -4,9 +4,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import Session
 
 import tervon.api.routes.auth as auth_routes
+from tervon.db.models import RateLimit, User
 
 LOGIN = "/api/v1/auth/login"
 REGISTER = "/api/v1/auth/register"
@@ -248,3 +250,21 @@ def test_start_session_honours_zero_ttl() -> None:
     expires = auth_routes.start_session(db, request, response, user, ttl_seconds=0)
     assert expires - before < timedelta(seconds=5)
     assert "Max-Age=0" in response.headers["set-cookie"]
+
+
+def test_two_forwarded_visitors_counted_separately_behind_one_proxy(make_client) -> None:  # type: ignore[no-untyped-def]
+    a, b = {"X-Forwarded-For": "198.51.100.1"}, {"X-Forwarded-For": "198.51.100.2"}
+    behind_proxy = make_client(register_limit_per_hour=1, trusted_proxy_count=1)
+    assert [register(behind_proxy, 0, **a), register(behind_proxy, 1, **b)] == [201, 201]
+    direct = make_client(register_limit_per_hour=1, trusted_proxy_count=0)
+    assert [register(direct, 2, **a), register(direct, 3, **b)] == [201, 429]
+
+
+def test_registration_disabled_returns_404_fixed_body(make_client, db: Session) -> None:  # type: ignore[no-untyped-def]
+    client = make_client(registration_enabled=False)
+    for body in ({"email": "new@example.test", "password": PW}, {"bad": "input"}):
+        r = client.post(REGISTER, json=body)
+        assert r.status_code == 404
+        assert r.json() == {"detail": "Not Found"}  # same as any unknown path
+    assert db.scalar(select(func.count()).select_from(User)) == 0
+    assert db.scalar(select(func.count()).select_from(RateLimit)) == 0

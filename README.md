@@ -87,12 +87,16 @@ runs in strict mode.
 | File size | 10 MB |
 | Archive contents | 1,000 files, 50 MB uncompressed |
 | Analysis time | 30 seconds per engine run (an analysis runs each matching engine) |
-| Analyses per visitor | 20 per hour |
-| Demo data | deleted after 1 hour |
+| Analyses per visitor | 20 per hour (per visitor only behind a trusted proxy, see below) |
+| Demo data | deleted 1 hour after the demo session starts |
+| Queued analyses | marked `expired` and their input deleted if no worker starts them within 1 hour |
 
 In the Docker stack every browser request reaches the API through the dashboard. So all
-visitors share one rate-limit identity (the dashboard's address). Behind a reverse proxy that
-appends the client address to `X-Forwarded-For`, set `TERVON_TRUSTED_PROXY_COUNT=1` in `.env`.
+visitors share one rate-limit identity (the dashboard's address). Limits count each visitor
+separately only behind a reverse proxy that appends the client address to `X-Forwarded-For`,
+with `TERVON_TRUSTED_PROXY_COUNT=1` set in `.env`.
+
+Set `TERVON_REGISTRATION_ENABLED=false` in `.env` to close sign-up.
 
 ## Verdict
 

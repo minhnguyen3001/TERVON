@@ -2,7 +2,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, func, select, update
 from sqlalchemy.orm import Session
 
 import tervon.workers.purge as purge_mod
@@ -19,7 +19,9 @@ from tervon.db.models import (
     RateLimit,
     User,
 )
+from tervon.intake.types import InputType
 from tervon.workers.purge import purge_expired
+from tervon.workers.queue import enqueue
 
 ORG_TABLES = [User, AuthSession, ApiKey, Analysis, AnalysisPayload, AnalysisEvent]
 ORG_TABLES += [Finding, Indicator, AuditLog]
@@ -75,3 +77,28 @@ def test_purge_cli_prints_count(
     monkeypatch.setattr(purge_mod, "get_engine", lambda: db_engine)
     purge_mod.main()
     assert capsys.readouterr().out.strip() == "1"
+
+
+def test_purge_expires_old_queued_payloads_and_sets_expired(db: Session) -> None:
+    org = Organization()
+    db.add(org)
+    db.commit()
+    old = enqueue(db, org.id, InputType.EMAIL, None, b"old").id
+    fresh = enqueue(db, org.id, InputType.EMAIL, None, b"fresh").id
+    running = enqueue(db, org.id, InputType.EMAIL, None, b"run").id
+    hour_ago = datetime.now(UTC) - timedelta(seconds=3601)
+    db.execute(update(Analysis).where(Analysis.id != fresh).values(created_at=hour_ago))
+    db.execute(update(Analysis).where(Analysis.id == running).values(status="running"))
+    db.commit()
+    purge_expired(db, datetime.now(UTC))
+    db.expire_all()
+    expired = db.get(Analysis, old)
+    assert expired is not None and expired.status == "expired"
+    assert expired.error == "queued too long"
+    assert db.get(AnalysisPayload, old) is None
+    events = db.scalars(select(AnalysisEvent.message).where(AnalysisEvent.analysis_id == old))
+    assert list(events)[-1] == "expired"
+    for kept in (fresh, running):  # young queued and running analyses are left alone
+        assert db.get(AnalysisPayload, kept) is not None
+    assert {db.get(Analysis, i).status for i in (fresh, running)} == {"queued", "running"}  # type: ignore[union-attr]
+    assert purge_expired(db, datetime.now(UTC)) == 0  # idempotent

@@ -4,7 +4,7 @@ from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from tervon.db.models import Analysis, AnalysisEvent, AnalysisPayload
 from tervon.intake.types import InputType
@@ -32,14 +32,22 @@ def enqueue(
 
 
 def claim_next(session: Session) -> Analysis | None:
-    """Take the oldest queued analysis and mark it running. Commits.
+    """Take the oldest queued analysis of the org with the fewest running ones; mark it running.
+    Commits.
 
     Deliberately not org-scoped: the worker serves every org. SKIP LOCKED lets several workers
-    claim at once without ever getting the same job or waiting on each other."""
+    claim at once without ever getting the same job or waiting on each other. Fairness is
+    best-effort: concurrent claims read the running counts before either commits."""
+    running = aliased(Analysis)
+    org_running = (
+        select(func.count())
+        .where(running.org_id == Analysis.org_id, running.status == "running")
+        .scalar_subquery()
+    )
     stmt = (
         select(Analysis)
         .where(Analysis.status == "queued")
-        .order_by(Analysis.created_at, Analysis.id)
+        .order_by(org_running, Analysis.created_at, Analysis.id)
         .limit(1)
         .with_for_update(skip_locked=True)
     )

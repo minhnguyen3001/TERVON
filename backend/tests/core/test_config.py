@@ -174,3 +174,14 @@ def test_sse_stream_caps() -> None:
     for field in ("max_sse_streams_per_principal", "max_sse_streams_total"):
         with pytest.raises(ValidationError):
             _settings(**{field: 0})
+
+
+def test_production_env_refuses_dev_secret_even_without_cookie_secure(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.delenv("TERVON_SERVER_SECRET", raising=False)
+    assert _settings().env == "development"
+    for secret in (DEV_SERVER_SECRET, "short-but-random-Xk3"):
+        with pytest.raises(ValidationError, match="TERVON_SERVER_SECRET"):
+            _settings(env="production", cookie_secure=False, server_secret=secret)
+    with pytest.raises(ValidationError, match="TERVON_SERVER_SECRET"):
+        _settings(env="production")  # the built-in default
+    assert _settings(env="production", server_secret=secrets.token_hex(32)).env == "production"

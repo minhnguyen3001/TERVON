@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -108,7 +108,13 @@ def _hash_slot(request: Request) -> Iterator[None]:
         slots.release()
 
 
-@router.post("/register", status_code=201)
+def _registration_open(request: Request) -> None:
+    # A dependency runs before body validation: a closed route looks like any unknown path.
+    if not request.app.state.settings.registration_enabled:
+        raise HTTPException(404, "Not Found")
+
+
+@router.post("/register", status_code=201, dependencies=[Depends(_registration_open)])
 def register(body: RegisterIn, request: Request, response: Response, db: DbSession) -> MeOut:
     enforce_limit(request, db, "register", request.app.state.settings.register_limit_per_hour)
     with _hash_slot(request):  # enforce_limit committed: no connection held while waiting

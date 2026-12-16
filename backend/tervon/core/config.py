@@ -4,7 +4,7 @@ from typing import Literal, Self
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Public placeholder: fine for local dev, refused when cookie_secure (production) is on.
+# Public placeholder: fine for local dev, refused in production (env or cookie_secure).
 DEV_SERVER_SECRET = "dev-only-insecure-server-secret"
 # Known placeholders (compared case-insensitively); always refused, except the exact dev default
 # outside production.
@@ -22,6 +22,10 @@ _MIN_SECRET_LEN = 32
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TERVON_", env_file=".env", extra="ignore")
 
+    # "production" refuses the built-in dev secret and any weak one, whatever cookie_secure says.
+    env: Literal["development", "production"] = "development"
+    # False: POST /auth/register answers 404 (a public deployment closes sign-up).
+    registration_enabled: bool = True
     # Local-dev default only; real credentials come from the environment.
     database_url: str = "postgresql+psycopg://tervon:change-me@localhost:5432/tervon"
     # Keys the proof-of-work token HMAC and the daily visitor IP hash.
@@ -73,7 +77,7 @@ class Settings(BaseSettings):
         if placeholder and self.server_secret != DEV_SERVER_SECRET:
             raise ValueError("set TERVON_SERVER_SECRET to a random value, not the placeholder")
         weak = placeholder or len(self.server_secret) < _MIN_SECRET_LEN
-        if self.cookie_secure and weak:
+        if (self.cookie_secure or self.env == "production") and weak:
             raise ValueError(
                 "set TERVON_SERVER_SECRET to a random value of 32+ characters in production"
             )

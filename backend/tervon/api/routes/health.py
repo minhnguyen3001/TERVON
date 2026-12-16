@@ -1,8 +1,12 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 router = APIRouter()
 
 
 @router.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": "TERVON"}
+def health(request: Request) -> dict[str, str]:
+    return {
+        "status": "ok",
+        "service": "TERVON",
+        "isolation": request.app.state.settings.isolation_mode,
+    }

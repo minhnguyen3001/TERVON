@@ -1,12 +1,13 @@
 from fastapi.testclient import TestClient
 
 from tervon.api.app import create_app
+from tervon.core.config import Settings
 
 
 def test_health_ok() -> None:
     r = TestClient(create_app()).get("/api/v1/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "service": "TERVON"}
+    assert r.json() == {"status": "ok", "service": "TERVON", "isolation": "strict"}
 
 
 def test_app_title() -> None:
@@ -43,3 +44,15 @@ def test_unhandled_error_is_generic_and_headers_kept(caplog) -> None:  # type: i
     assert "abc" not in caplog.text
     assert "RuntimeError" in caplog.text
     assert "/boom" in caplog.text
+
+
+def test_health_reports_isolation_mode() -> None:
+    r = TestClient(create_app(Settings(_env_file=None, isolation_mode="none"))).get(  # type: ignore[call-arg]
+        "/api/v1/health"
+    )
+    assert r.json()["isolation"] == "none"
+
+
+def test_referrer_policy_header_present() -> None:
+    for path in ("/api/v1/health", "/nope"):
+        assert TestClient(create_app()).get(path).headers["Referrer-Policy"] == "no-referrer"

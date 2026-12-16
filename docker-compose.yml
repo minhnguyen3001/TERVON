@@ -57,6 +57,10 @@ services:
     environment:
       <<: *backend-env
       TERVON_SERVER_SECRET: ${TERVON_SERVER_SECRET:?set TERVON_SERVER_SECRET in .env (openssl rand -hex 32)}
+      # Refuses the built-in dev secret and any secret under 32 characters, even on plain http.
+      TERVON_ENV: production
+      # Self-hosted default: open. A public deployment sets false (POST /auth/register -> 404).
+      TERVON_REGISTRATION_ENABLED: ${TERVON_REGISTRATION_ENABLED:-true}
       # The dashboard proxies /api/v1, so the API sees the browser's Origin with Host api:8000.
       TERVON_ALLOWED_ORIGINS: ${TERVON_ALLOWED_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000"]}
       # Plain http on localhost. Behind TLS termination set it to true (and list the public
@@ -88,7 +92,8 @@ services:
     read_only: true
     tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
     command: ["python", "-m", "tervon.workers.main"]
-    # No server secret here: the worker does not need it.
+    # No server secret here: the worker does not need it. So no TERVON_ENV=production either:
+    # that would refuse the built-in dev secret the worker falls back to (and never uses).
     environment:
       <<: *backend-env
       TERVON_ISOLATION_MODE: strict
