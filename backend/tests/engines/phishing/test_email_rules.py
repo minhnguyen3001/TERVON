@@ -251,7 +251,8 @@ def test_deeply_nested_mime_is_bounded() -> None:
         assert time.monotonic() - t0 < budget, lines
     # Every spelling the stdlib parser accepts counts as a boundary declaration.
     spellings = ("boundary = b{n}", "boundary\t=b{n}", "boundary*=us-ascii''b{n}",
-                 "boundary*0=b{n}", "boundary\n =b{n}", "BOUNDARY=b{n}")  # fmt: skip
+                 "boundary*0=b{n}", "boundary\n =b{n}", "BOUNDARY=b{n}", "boundary\x1c=b{n}",
+                 "boundary\x1f=b{n}", "boundary\x0b=b{n}")  # fmt: skip
     for spelling in spellings:
         top = "From: a@b.example.com\nContent-Type: multipart/mixed; " + spelling.format(n=0)
         inner = "".join(
@@ -278,17 +279,16 @@ def test_spaced_boundary_email_is_fully_analysed() -> None:
     assert {"html.link_text_mismatch", "email.risky_attachment"} <= set(rules)
 
 
-def test_boundary_prescan_is_linear() -> None:
-    from tervon.engines.phishing.email_rules import _BOUNDARY
-
-    for data in (
-        b"boundary" + b" " * 10_000_000,
-        b"boundary*" * 1_000_000,
-        b"boundary\t*0" * 900_000,
-    ):
-        t0 = time.monotonic()
-        _BOUNDARY.findall(data)
-        assert time.monotonic() - t0 < 2
+def test_cr_only_lines_count_toward_the_parse_bound() -> None:
+    budget = Settings().analysis_timeout_seconds / 2
+    head = "From: a@b.example.com\rContent-Type: multipart/mixed; boundary=b0\r\r"
+    nested = "".join(
+        f"--b{i}\rContent-Type: multipart/mixed; boundary=b{i + 1}\r\r" for i in range(9)
+    )
+    data = (head + nested).encode() + b"\r" * 10_000_000
+    t0 = time.monotonic()
+    assert _truncated(data) == 1
+    assert time.monotonic() - t0 < budget
 
 
 def test_too_many_parts_is_bounded() -> None:

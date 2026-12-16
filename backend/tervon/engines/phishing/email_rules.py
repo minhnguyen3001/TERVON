@@ -52,8 +52,6 @@ _RISKY_EXT = frozenset("html htm iso img lnk js vbs exe scr hta docm dotm xlsm x
                        "potm ppam ppsm sldm".split())  # fmt: skip
 _DOC_EXT = frozenset("pdf doc docx xls xlsx ppt pptx txt rtf csv jpg jpeg png gif".split())
 
-# Every spelling the parser accepts: boundary=, boundary = , boundary*=, boundary*0*=, folded.
-_BOUNDARY = re.compile(rb"boundary\s*+\*?\d*+\*?\s*+=", re.IGNORECASE)
 _AUTH_FAIL = re.compile(r"\b(?:spf|dkim|dmarc)\s*+=\s*+fail\b", re.IGNORECASE)
 _WORD = re.compile(r"[a-z0-9]++")
 _TAG_NAME = re.compile(r"(/?)([a-zA-Z][^\s/>]*+)")
@@ -93,8 +91,11 @@ def _email(data: bytes, hits: list[Hit], links: list[str]) -> None:
 
     parser = BytesParser(policy=policy.compat32)
     try:
-        boundaries = len(_BOUNDARY.findall(data))
-        if boundaries > MAX_BOUNDARIES or boundaries * data.count(b"\n") > MAX_LINE_WORK:
+        # Every declaration contains the word, however its separator is spelled; the parser
+        # splits lines on \r as well as \n. Both counts may over-count, never under-count.
+        boundaries = data.lower().count(b"boundary")
+        lines = data.count(b"\n") + data.count(b"\r")
+        if boundaries > MAX_BOUNDARIES or boundaries * lines > MAX_LINE_WORK:
             raise RecursionError("too many MIME boundaries for the line count")
         msg = parser.parsebytes(data)
     except Exception:  # untrusted input; RecursionError past ~1000 nested parts
