@@ -1,10 +1,16 @@
 """Pull indicators (URLs, domains, IPs, email addresses, hash, filename) out of untrusted input.
 
-Pure stdlib, no I/O, never raises for any bytes input.
+No I/O (besides the suffix list `domains` reads at import), never raises for any bytes input.
 
 - The SHA256 of the raw bytes always comes first, then the cleaned FILENAME if one was given,
   then discovered indicators in first-appearance order, de-duplicated.
-- Only the first 5 MiB of the input is scanned as text (UTF-8, errors replaced).
+- Only the first 5 MiB of the input is scanned as text: UTF-16 when it starts with a BOM or when
+  every other byte of its start is NUL (UTF-16 without a BOM), otherwise UTF-8; errors replaced.
+  A NUL ends a token, so NUL-padded fields are still read.
+- Defanged forms are refanged first: hxxp/hxxps, [.], (.), [:] and [at].
+- Every http(s):// start in a token is a URL. A URL embedded in another one's path or query keeps
+  the outer URL whole; a URL glued onto another's host cuts that host where it starts.
+- Domains are IDNA 2008 with the UTS 46 mapping (see `domains.to_ascii`).
 - Repositories, network captures and ZIP/OLE2 containers yield only SHA256 and FILENAME in
   Phase 1; their contents are handled by later engines.
 - No regexes: the text is split on whitespace and delimiters, then each token is validated with
@@ -15,6 +21,7 @@ Pure stdlib, no I/O, never raises for any bytes input.
 - Scanning stops at the time budget and returns what was found so far.
 """
 
+import codecs
 import hashlib
 import ipaddress
 import time
@@ -22,6 +29,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from urllib.parse import urlsplit
 
+from tervon.intake.domains import to_ascii
 from tervon.intake.types import InputType
 
 
@@ -50,7 +58,13 @@ _MAX_FILENAME_LEN = 255
 _CONTAINER_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", bytes.fromhex("d0cf11e0a1b11ae1"))
 _NO_TEXT_SCAN = frozenset({InputType.REPOSITORY, InputType.NETWORK_CAPTURE})
 
-_DELIMITERS = str.maketrans({c: " " for c in "<>\"'(){}`,;|\\"})
+_DELIMITERS = str.maketrans({c: " " for c in "<>\"'(){}`,;|\\\x00"})
+_REFANG = (
+    ("hxxp", "http"), ("HXXP", "HTTP"), ("hXXp", "http"),
+    ("[.]", "."), ("(.)", "."), ("[:]", ":"), ("[at]", "@"), ("[AT]", "@"),
+)  # fmt: skip
+_UTF16_BOMS = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+_SCHEMES = ("http://", "https://")
 _TRAILING = ".),;:!?'\"]>}"
 _CONTROL = frozenset(chr(c) for c in (*range(0x20), 0x7F))
 _LABEL_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
@@ -73,7 +87,9 @@ def extract_indicators(
         return list(found)
 
     limit = len(found) + _MAX_DISCOVERED
-    text = data[:_SCAN_BYTES].decode("utf-8", errors="replace")
+    text = _decode(data[:_SCAN_BYTES])
+    for old, new in _REFANG:
+        text = text.replace(old, new)
     for token in text.translate(_DELIMITERS).split():
         # Every token: one long IDN token costs milliseconds, so sparser checks overshoot.
         if time.monotonic() >= deadline:
@@ -87,6 +103,20 @@ def extract_indicators(
     return list(found)
 
 
+def _decode(head: bytes) -> str:
+    if head.startswith(_UTF16_BOMS):
+        return head.decode("utf-16", errors="replace")
+    sample = head[:4096]
+    half = len(sample) // 2
+    pairs = (("utf-16-le", sample[1::2], sample[0::2]), ("utf-16-be", sample[0::2], sample[1::2]))
+    for codec, nuls, other in pairs:
+        # shortcut: one guess for the whole input; a binary holding UTF-16 strings stays UTF-8,
+        # add a `strings -el` style second pass if those matter
+        if half >= 4 and nuls.count(0) >= 0.9 * half and other.count(0) <= 0.1 * half:
+            return head.decode(codec, errors="replace")
+    return head.decode("utf-8", errors="replace")
+
+
 def _clean_filename(filename: str) -> str:
     base = filename.replace("\\", "/").rsplit("/", 1)[-1]
     return "".join(c for c in base if c not in _CONTROL)[:_MAX_FILENAME_LEN]
@@ -94,9 +124,15 @@ def _clean_filename(filename: str) -> str:
 
 def _from_token(token: str) -> list[Indicator]:
     lowered = token.lower()
-    starts = [i for i in (lowered.find("http://"), lowered.find("https://")) if i >= 0]
+    starts = [i for i in range(len(lowered)) if lowered.startswith(_SCHEMES, i)]
     if starts:
-        return _from_url(token[min(starts) :])
+        found: list[Indicator] = []
+        for start, nxt in zip(starts, [*starts[1:], len(token)], strict=True):
+            authority = lowered.index("//", start) + 2
+            ends = (i for c in "/?#" if (i := lowered.find(c, authority)) >= 0)
+            glued = nxt < min(ends, default=len(token))  # next URL starts inside this one's host
+            found += _from_url(token[start : nxt if glued else len(token)])
+        return found
     token = token.lstrip("[").rstrip(_TRAILING)
     if "://" in token:  # other schemes (ftp, ...): host only, no URL indicator
         return _from_url_host(token)
@@ -112,7 +148,14 @@ def _from_token(token: str) -> list[Indicator]:
     host, _, port = token.rpartition(":")
     if token.count(":") == 1 and port.isascii() and port.isdigit() and len(port) <= 5:
         token = host  # drop :port; more than one colon means a bare IPv6 literal
+    elif token.count(":") > 1 and not _plausible_bare_ipv6(token):
+        return []
     return _from_host(token)
+
+
+def _plausible_bare_ipv6(token: str) -> bool:
+    # Text like Foo::Bar, "::" or a::b parses as IPv6; a real address outside a URL has 3+ groups.
+    return "%" not in token and sum(1 for group in token.split(":") if group) >= 3
 
 
 def _from_url_host(url: str) -> list[Indicator]:
@@ -169,10 +212,10 @@ def _from_host(host: str) -> list[Indicator]:
 def _domain(host: str) -> str | None:
     """Lowercased, punycode-normalised domain, or None if `host` is not a plausible domain."""
     if not host.isascii():
-        try:
-            host = host.encode("idna").decode("ascii")
-        except UnicodeError:
+        ascii_host = to_ascii(host)
+        if ascii_host is None:
             return None
+        host = ascii_host
     host = host.lower()
     labels = host.split(".")
     tld = labels[-1]

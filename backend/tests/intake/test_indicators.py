@@ -211,3 +211,56 @@ def test_scheme_less_links_yield_host() -> None:
     assert _of(K.URL, found) == []
     assert _extract("file.txt:12 main.py/x a:b")[1:] == []
     assert _of(K.IPV6, _extract("2001:db8::1")) == ["2001:db8::1"]
+
+
+def test_defanged_url_extracted_as_real_url() -> None:
+    found = _extract("hxxps[:]//evil[.]example(.)com/login HXXP://a[.]org bob[at]evil[.]net")
+    assert _of(K.URL, found) == ["https://evil.example.com/login", "HTTP://a.org"]
+    assert _of(K.DOMAIN, found) == ["evil.example.com", "a.org", "evil.net"]
+    assert _of(K.EMAIL_ADDRESS, found) == ["bob@evil.net"]
+
+
+def test_utf16_and_nul_padded_text_scanned() -> None:
+    text = "see https://évil.com/x and 1.2.3.4"
+    for data in (
+        text.encode("utf-16"),  # with BOM
+        text.encode("utf-16-le"),  # NUL-padded ASCII, no BOM
+        text.encode("utf-16-be"),
+    ):
+        found = extract_indicators(InputType.FILE, None, data)
+        assert _of(K.URL, found) == ["https://évil.com/x"], data[:8]
+        assert _of(K.DOMAIN, found) == ["xn--vil-9la.com"]
+        assert _of(K.IPV4, found) == ["1.2.3.4"]
+    # Fixed-width fields padded with NULs: a NUL ends a token instead of hiding it.
+    found = _extract(b"http://pad.com/\x00\x00\x00\x00evil.org\x00\x00 MZ\x90\x00\x03\x00")
+    assert _of(K.URL, found) == ["http://pad.com/"]
+    assert _of(K.DOMAIN, found) == ["pad.com", "evil.org"]
+
+
+def test_two_urls_in_one_token() -> None:
+    found = _extract("http://a.com/xhttps://b.org/y http://c.comhttp://d.net")
+    assert _of(K.URL, found) == [
+        "http://a.com/xhttps://b.org/y",  # embedded in the path: the outer URL stays whole
+        "https://b.org/y",
+        "http://c.com",  # glued into the host: cut where the next URL starts
+        "http://d.net",
+    ]
+    assert _of(K.DOMAIN, found) == ["a.com", "b.org", "c.com", "d.net"]
+    found = _extract("https://r.com/go?u=http://evil.com/p")
+    assert _of(K.URL, found) == ["https://r.com/go?u=http://evil.com/p", "http://evil.com/p"]
+
+
+def test_ipv6_noise_not_indicator() -> None:
+    found = _extract("Foo::Bar A::B :: 1:: ::1 dead::beef fe80::1%eth0 a:b:c 12:30:45")
+    assert _of(K.IPV6, found) == []
+    found = _extract("2001:db8::1 2001:DB8:0:0:0:0:0:1 http://[::1]/")
+    assert _of(K.IPV6, found) == ["2001:db8::1", "::1"]
+
+
+def test_many_urls_in_one_token_is_bounded() -> None:
+    token = ("http://a" * 256)[:2048]
+    data = " ".join([token] * 2000).encode()
+    start = time.monotonic()
+    found = extract_indicators(InputType.FILE, None, data)
+    assert time.monotonic() - start < 3.0
+    assert found[0].kind is K.SHA256
