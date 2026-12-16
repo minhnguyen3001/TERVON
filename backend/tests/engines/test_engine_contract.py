@@ -180,7 +180,9 @@ def test_import_registers_builtin_once() -> None:
     tervon.engines.register_builtin_engines()
     importlib.reload(tervon.engines)
     names = [e.name for e in engines_for(InputType.EMAIL)]
-    assert names == ["indicator_inventory"]
+    assert names == ["indicator_inventory", "phishing"]
     assert get_engine("indicator_inventory").version == "0.1.0"
+    phishing = {InputType.URL, InputType.EMAIL, InputType.DOCUMENT, InputType.FILE}
     for t in InputType:
-        assert [e.name for e in engines_for(t)] == ["indicator_inventory"]
+        expected = ["indicator_inventory", "phishing"] if t in phishing else ["indicator_inventory"]
+        assert [e.name for e in engines_for(t)] == expected

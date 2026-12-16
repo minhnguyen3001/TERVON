@@ -170,7 +170,9 @@ def test_each_sample_analysis_completes_via_pipeline(owner: TestClient, db_engin
         assert done["input_type"] == next(
             i["input_type"] for i in owner.get(URL).json() if i["id"] == sample_id
         )
-        assert [f["engine"] for f in done["findings"]] == ["indicator_inventory"], sample_id
+        engines = {f["engine"] for f in done["findings"]}
+        assert "indicator_inventory" in engines, sample_id
+        assert engines <= {"indicator_inventory", "phishing"}, sample_id
     with Session(db_engine) as session:
         assert _count(session, AnalysisPayload) == 0
 
