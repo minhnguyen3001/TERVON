@@ -249,8 +249,46 @@ def test_deeply_nested_mime_is_bounded() -> None:
         t0 = time.monotonic()
         assert _truncated(data) == 1
         assert time.monotonic() - t0 < budget, lines
-    # Headers are still checked when the body is skipped.
+    # Every spelling the stdlib parser accepts counts as a boundary declaration.
+    spellings = ("boundary = b{n}", "boundary\t=b{n}", "boundary*=us-ascii''b{n}",
+                 "boundary*0=b{n}", "boundary\n =b{n}", "BOUNDARY=b{n}")  # fmt: skip
+    for spelling in spellings:
+        top = "From: a@b.example.com\nContent-Type: multipart/mixed; " + spelling.format(n=0)
+        inner = "".join(
+            f"--b{i}\nContent-Type: multipart/mixed; " + spelling.format(n=i + 1) + "\n\n"
+            for i in range(900)
+        )
+        data = (top + "\n\n" + inner + "x\n" * 600_000).encode()
+        t0 = time.monotonic()
+        assert _truncated(data) == 1, spelling
+        assert time.monotonic() - t0 < budget, spelling
+
     assert "email.reply_to_mismatch" in _rules(("Reply-To: z@evil.test\n" + head + nested).encode())
+
+
+def test_spaced_boundary_email_is_fully_analysed() -> None:
+    parts = (
+        "--B\nContent-Type: text/plain\n\nhello\n"
+        '--B\nContent-Type: text/html\n\n<a href="https://evil.test/">paypal.com</a>\n'
+        "--B\nContent-Type: application/octet-stream\nContent-Disposition: attachment; "
+        'filename="run.lnk"\n\nAAAA\n--B--\n'
+    )
+    rules = _rules(_eml(ctype="multipart/mixed; boundary = B", body=parts))
+    assert "email.truncated" not in rules
+    assert {"html.link_text_mismatch", "email.risky_attachment"} <= set(rules)
+
+
+def test_boundary_prescan_is_linear() -> None:
+    from tervon.engines.phishing.email_rules import _BOUNDARY
+
+    for data in (
+        b"boundary" + b" " * 10_000_000,
+        b"boundary*" * 1_000_000,
+        b"boundary\t*0" * 900_000,
+    ):
+        t0 = time.monotonic()
+        _BOUNDARY.findall(data)
+        assert time.monotonic() - t0 < 2
 
 
 def test_too_many_parts_is_bounded() -> None:
@@ -327,7 +365,10 @@ def test_total_body_text_across_parts_is_bounded() -> None:
 
 
 def test_hidden_frame_css_size_and_visibility() -> None:
-    for style in ("width:0", "height: 0px", "visibility:hidden", "WIDTH:0;HEIGHT:0"):
+    hidden = ("width:0", "height: 0px", "visibility:hidden", "WIDTH:0;HEIGHT:0",
+              "display:none!important", "width: 0 !important",
+              "visibility:hidden !IMPORTANT")  # fmt: skip
+    for style in hidden:
         html = f'<iframe style="{style}" src="https://t.test/"></iframe>'
         assert "html.hidden_frame" in _rules(_html_mail(html)), style
     for style in ("width:600px;height:400px", "border:0", "min-width:0;width:100%",

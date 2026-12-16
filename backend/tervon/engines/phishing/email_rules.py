@@ -30,6 +30,8 @@ MAX_TEXT = 2 * 1024 * 1024  # bytes of an HTML file, or of all body parts of one
 # The stdlib parser costs (lines x open boundaries) before any depth check can run (900 nested
 # parts and 600k lines took 29 s), so more boundary declarations than this skip the body.
 MAX_BOUNDARIES = 2 * MAX_DEPTH
+# Measured: about 6.4 s per 1e8 (lines x boundaries); this keeps parsing near 1.5 s.
+MAX_LINE_WORK = 20_000_000
 _MAX_ANCHOR_TEXT = 2048
 
 Hit = tuple[str, str]
@@ -50,6 +52,8 @@ _RISKY_EXT = frozenset("html htm iso img lnk js vbs exe scr hta docm dotm xlsm x
                        "potm ppam ppsm sldm".split())  # fmt: skip
 _DOC_EXT = frozenset("pdf doc docx xls xlsx ppt pptx txt rtf csv jpg jpeg png gif".split())
 
+# Every spelling the parser accepts: boundary=, boundary = , boundary*=, boundary*0*=, folded.
+_BOUNDARY = re.compile(rb"boundary\s*+\*?\d*+\*?\s*+=", re.IGNORECASE)
 _AUTH_FAIL = re.compile(r"\b(?:spf|dkim|dmarc)\s*+=\s*+fail\b", re.IGNORECASE)
 _WORD = re.compile(r"[a-z0-9]++")
 _TAG_NAME = re.compile(r"(/?)([a-zA-Z][^\s/>]*+)")
@@ -89,8 +93,9 @@ def _email(data: bytes, hits: list[Hit], links: list[str]) -> None:
 
     parser = BytesParser(policy=policy.compat32)
     try:
-        if data.lower().count(b"boundary=") > MAX_BOUNDARIES:
-            raise RecursionError("too many MIME boundaries")
+        boundaries = len(_BOUNDARY.findall(data))
+        if boundaries > MAX_BOUNDARIES or boundaries * data.count(b"\n") > MAX_LINE_WORK:
+            raise RecursionError("too many MIME boundaries for the line count")
         msg = parser.parsebytes(data)
     except Exception:  # untrusted input; RecursionError past ~1000 nested parts
         hits.append(TRUNCATED)
@@ -297,7 +302,10 @@ def _scan_html(text: str, hits: list[Hit], links: list[str], words: list[str] | 
 
 def _hidden(attrs: dict[str, str]) -> bool:
     style = "".join(attrs.get("style", "").lower().split())
-    rules = dict(d.partition(":")[::2] for d in style.split(";"))  # last declaration wins
+    rules = {  # last declaration wins
+        name: value.removesuffix("!important")
+        for name, _, value in (d.partition(":") for d in style.split(";"))
+    }
     sizes = [attrs.get(k, "").strip().lower() for k in ("width", "height")]
     sizes += [rules.get(k, "") for k in ("width", "height")]
     hidden = rules.get("display") == "none" or rules.get("visibility") == "hidden"
