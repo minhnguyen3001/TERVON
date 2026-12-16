@@ -31,11 +31,13 @@ export type Analysis = {
   error: string | null;
   findings: Finding[];
   indicators: { kind: string; value: string }[];
+  // True when the API cut the list at its cap (1000) and more exist.
+  findings_truncated: boolean;
+  indicators_truncated: boolean;
 };
 
 // Backend tervon.limits.SEVERITIES, most severe first.
 const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
-const MAX_ITEMS = 1000; // the API returns at most this many findings / indicators
 
 function label(severity: string): string {
   return severity.charAt(0) + severity.slice(1).toLowerCase();
@@ -79,8 +81,10 @@ export default function ResultsView({ analysis, onReset }: { analysis: Analysis;
         </p>
       )}
       {!failed && groups.length === 0 && <p>No findings.</p>}
-      {analysis.findings.length >= MAX_ITEMS && (
-        <p className="text-sm text-muted">Only the first {MAX_ITEMS} findings are shown.</p>
+      {analysis.findings_truncated && (
+        <p className="text-sm text-muted">
+          <SafeText value={`Showing the first ${analysis.findings.length} findings; more were found.`} />
+        </p>
       )}
       {groups.map(({ severity, items }, n) => {
         const title = `${label(severity)} (${items.length})`;
@@ -102,8 +106,19 @@ export default function ResultsView({ analysis, onReset }: { analysis: Analysis;
       })}
       <section aria-labelledby="indicators-heading">
         <h3 id="indicators-heading" className="text-lg font-semibold">
-          Indicators ({analysis.indicators.length})
+          <SafeText
+            value={
+              analysis.indicators_truncated
+                ? `Indicators (first ${analysis.indicators.length})`
+                : `Indicators (${analysis.indicators.length})`
+            }
+          />
         </h3>
+        {analysis.indicators_truncated && (
+          <p className="text-sm text-muted">
+            <SafeText value={`Showing the first ${analysis.indicators.length} indicators; more were found.`} />
+          </p>
+        )}
         {analysis.indicators.length > 0 && (
           <table className="mt-2 w-full table-fixed text-left text-sm">
             <thead className="text-muted">

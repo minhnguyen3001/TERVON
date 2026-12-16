@@ -85,6 +85,8 @@ export function analysis(over: Record<string, unknown> = {}) {
     error: null,
     findings: [],
     indicators: [],
+    findings_truncated: false,
+    indicators_truncated: false,
     ...over,
   };
 }

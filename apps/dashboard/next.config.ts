@@ -11,6 +11,19 @@ const nextConfig: NextConfig = {
   // Off: `next start` gzips by default, and the backend's event stream says no-store but not
   // no-transform, so gzip could hold live progress events back until the stream ends.
   compress: false,
+  // No Content-Security-Policy yet: Next's inline scripts need per-request nonces (Phase 2).
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+        ],
+      },
+    ];
+  },
   async rewrites() {
     return [{ source: "/api/v1/:path*", destination: `${apiUrl}/api/v1/:path*` }];
   },

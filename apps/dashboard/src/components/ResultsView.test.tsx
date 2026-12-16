@@ -26,6 +26,24 @@ describe("ResultsView", () => {
     expect(within(critical).getByText("crit-two")).toBeTruthy();
   });
 
+  it("says when the API cut findings or indicators at its cap", () => {
+    const capped = analysis({
+      findings: [finding({ severity: "HIGH" }), finding({ severity: "LOW" })],
+      indicators: [{ kind: "domain", value: "a.example" }],
+      findings_truncated: true,
+      indicators_truncated: true,
+    });
+    const { unmount } = render(<ResultsView analysis={capped} onReset={() => {}} />);
+    expect(screen.getByText("Showing the first 2 findings; more were found.")).toBeTruthy();
+    expect(screen.getByText("Showing the first 1 indicators; more were found.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Indicators (first 1)" })).toBeTruthy();
+    unmount();
+
+    render(<ResultsView analysis={analysis({ indicators: [{ kind: "domain", value: "a.example" }] })} onReset={() => {}} />);
+    expect(screen.queryByText(/Showing the first/)).toBeNull();
+    expect(screen.getByRole("heading", { name: "Indicators (1)" })).toBeTruthy();
+  });
+
   it("labels severity groups with index-based ids, not the severity string", () => {
     const a = analysis({
       findings: [finding({ severity: "HIGH" }), finding({ severity: 'weird "id" <x>', category: "odd" })],
