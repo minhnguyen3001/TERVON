@@ -1016,3 +1016,27 @@ def test_verdict_and_summary_from_phishing_findings(owner: TestClient, db: Sessi
     add_finding(db, analysis_id, "indicator_inventory", "CRITICAL", "Ignored.")
     body = owner.get(f"{URL}/{analysis_id}").json()
     assert body["verdict"] == "dangerous" and body["verdict_summary"] == "High one."
+
+
+def test_no_rule_matched_keeps_the_required_sentence_even_with_a_phishing_plain(
+    owner: TestClient, db: Session
+) -> None:
+    analysis_id = UUID(owner.post(URL, json={"text": "x"}).json()["id"])
+    db.execute(update(Analysis).where(Analysis.id == analysis_id).values(status="succeeded"))
+    add_finding(db, analysis_id, "phishing", "LOW", "A low one.")
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["verdict"] == "no_rule_matched"
+    assert body["verdict_summary"] == "No rule matched. TERVON cannot prove something is safe."
+
+
+def test_summary_is_null_when_a_verdict_has_no_phishing_plain(
+    owner: TestClient, db: Session
+) -> None:
+    analysis_id = UUID(owner.post(URL, json={"text": "x"}).json()["id"])
+    db.execute(update(Analysis).where(Analysis.id == analysis_id).values(status="succeeded"))
+    add_finding(db, analysis_id, "other_engine", "HIGH", "Not phishing.")
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["verdict"] == "dangerous" and body["verdict_summary"] is None
+    add_finding(db, analysis_id, "phishing", "MEDIUM", None)
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["verdict_summary"] is None

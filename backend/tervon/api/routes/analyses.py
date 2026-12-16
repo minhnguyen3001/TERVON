@@ -305,8 +305,8 @@ def get_analysis(analysis_id: UUID, principal: CurrentPrincipal, db: DbSession) 
             .order_by(rank.desc(), Finding.id)
             .limit(1)
         )
-        # A verdict above "no rule matched" never carries the "no rule matched" sentence.
-        summary = top_plain or (NO_RULE_MATCHED if result == "no_rule_matched" else None)
+        # The clean result always carries the required sentence, never a finding's text.
+        summary = NO_RULE_MATCHED if result == "no_rule_matched" else top_plain
     return AnalysisOut(
         **AnalysisSummary.model_validate(analysis).model_dump(),
         verdict=result,
