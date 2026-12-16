@@ -23,8 +23,9 @@ performance.
 
 Do not upload real emails, credentials, source code or captures that you are not allowed to
 share. Uploaded content is treated as untrusted: it is never executed, never fetched and never
-logged, and it is deleted from the database as soon as its analysis ends. Demo data is deleted
-after 1 hour.
+logged, and it is deleted from the database as soon as its analysis ends. Copies may remain
+briefly in database storage (dead rows and the write-ahead log) until Postgres vacuums and
+checkpoints. Demo data is deleted after 1 hour.
 
 ## Run it (Docker)
 
@@ -85,7 +86,7 @@ runs in strict mode.
 | --- | --- |
 | File size | 10 MB |
 | Archive contents | 1,000 files, 50 MB uncompressed |
-| Analysis time | 30 seconds |
+| Analysis time | 30 seconds per engine run (an analysis runs each matching engine) |
 | Analyses per visitor | 20 per hour |
 | Demo data | deleted after 1 hour |
 

@@ -884,7 +884,7 @@
           "op": "SCMP_CMP_MASKED_EQ"
         }
       ],
-      "comment": "TERVON worker: Docker 29.8.2 default profile plus this one rule. unshare() may set only CLONE_NEWUSER and CLONE_NEWNET (any other flag bit must be 0), so `unshare -r --net` can give each engine child an empty network namespace without CAP_SYS_ADMIN."
+      "comment": "TERVON worker: Docker 29.8.2 default profile plus this one rule. unshare() may set only CLONE_NEWUSER and CLONE_NEWNET (any other flag bit must be 0), so `unshare --map-current-user --net` can give each engine child an empty network namespace without CAP_SYS_ADMIN."
     }
   ]
 }
