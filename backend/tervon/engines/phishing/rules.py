@@ -90,6 +90,65 @@ RULES: dict[str, Rule] = {
         "The link carries another web address inside it and may send you on to a different site.",
         "A query value is itself a URL whose registered domain differs from the outer link's.",
     ),
+    "email.display_name_mismatch": Rule(
+        Severity.HIGH,
+        "The sender's name shows a well-known brand or another address, but the email came "
+        "from a different website.",
+        "The From display name contains an email address or a known brand name whose domain "
+        "differs from the From address's registered domain.",
+    ),
+    "email.reply_to_mismatch": Rule(
+        Severity.MEDIUM,
+        "If you reply, your answer goes to a different website than the one the email came from.",
+        "The Reply-To address's registered domain differs from the From address's.",
+    ),
+    "email.return_path_mismatch": Rule(
+        Severity.LOW,
+        "The email's return address belongs to a different website than its sender. Mailing "
+        "services often do this, so on its own it is a weak sign.",
+        "The Return-Path address's registered domain differs from the From address's.",
+    ),
+    "email.auth_failed_claim": Rule(
+        Severity.MEDIUM,
+        "A mail server's note inside the email says a sender check failed.",
+        "An Authentication-Results header reports spf, dkim or dmarc as fail. TERVON did not "
+        "verify this header, and a sender can write a fake one.",
+    ),
+    "html.link_text_mismatch": Rule(
+        Severity.HIGH,
+        "A link shows one web address but actually goes to a different website.",
+        "An anchor's visible text is a URL or domain whose registered domain differs from the "
+        "registered domain of its href.",
+    ),
+    "html.form_in_email": Rule(
+        Severity.MEDIUM,
+        "The email contains a form to fill in. Real companies rarely ask you to type details "
+        "into an email.",
+        "The HTML body of the email contains a <form> element.",
+    ),
+    "email.urgent_credential_request": Rule(
+        Severity.MEDIUM,
+        "The message pressures you to act quickly and asks you to sign in or confirm details.",
+        "The text contains both an urgency phrase and a sign-in or details request phrase from "
+        "TERVON's fixed English phrase lists.",
+    ),
+    "email.risky_attachment": Rule(
+        Severity.MEDIUM,
+        "The email has an attachment of a type often used to deliver harmful files.",
+        "An attachment name ends in an extension such as .html, .iso, .img, .lnk, .js, .vbs, "
+        ".exe or a macro Office format, or has a document extension followed by another one.",
+    ),
+    "html.hidden_frame": Rule(
+        Severity.MEDIUM,
+        "The content loads another web page in an invisible frame.",
+        "An iframe has zero width or height, or is styled display:none.",
+    ),
+    "email.truncated": Rule(
+        Severity.INFO,
+        "Part of this input was too large or too deeply nested to check, so that part was skipped.",
+        "Limits: 500 headers, 10,000 characters per header, MIME depth 10, 200 parts and 2 MB of "
+        "HTML or body text. Anything past a limit was not checked.",
+    ),
     "engine.truncated": Rule(
         Severity.INFO,
         "More warning signs were found than can be listed; only the first 200 are shown.",

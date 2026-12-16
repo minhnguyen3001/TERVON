@@ -62,7 +62,7 @@ POSITIVE = {
 
 
 def test_every_rule_has_a_positive_case() -> None:
-    assert set(POSITIVE) == set(RULES) - {"engine.truncated"}
+    assert set(POSITIVE) == {r for r in RULES if r.startswith("url.")}
 
 
 @pytest.mark.parametrize("rule_id", sorted(POSITIVE))

@@ -18,7 +18,7 @@ from tervon.intake.domains import registered_domain, to_ascii
 _BRANDS = json.loads((Path(__file__).parent / "brands.json").read_text(encoding="utf-8"))
 _OWN_DOMAINS = frozenset(d for b in _BRANDS for d in b["domains"])
 # Brand name label (paypal) -> that brand's own registered domains.
-_BRAND_LABELS = {d.split(".")[0]: frozenset(b["domains"]) for b in _BRANDS for d in b["domains"]}
+BRAND_LABELS = {d.split(".")[0]: frozenset(b["domains"]) for b in _BRANDS for d in b["domains"]}
 # One-edit matching uses only each brand's main name (the label of its first domain, so not
 # "icloud" -> "cloud"); shorter names are too close to ordinary words (apple/apply, adobe/adore).
 _MIN_EDIT_LABEL = 6
@@ -88,7 +88,7 @@ def _host_rules(host: str, found: list[str]) -> str:
     if any(d is not None and _mixed_script(d) for d in decoded):
         found.append("url.mixed_script")
     sub = labels[: len(labels) - reg.count(".") - 1]
-    if any(reg not in _BRAND_LABELS.get(label, (reg,)) for label in sub):
+    if any(reg not in BRAND_LABELS.get(label, (reg,)) for label in sub):
         found.append("url.brand_in_subdomain")
     if reg not in _OWN_DOMAINS and _lookalike(reg.split(".")[0]):
         found.append("url.brand_lookalike")
@@ -122,12 +122,12 @@ def _mixed_script(label: str) -> bool:
 
 @lru_cache(maxsize=4096)
 def _lookalike(name: str) -> bool:
-    if name in _BRAND_LABELS:
+    if name in BRAND_LABELS:
         return False  # the brand's own name under another suffix is not a spelling trick
     swapped = name
     for old, new in _LOOKALIKE_SWAPS:
         swapped = swapped.replace(old, new)
-    if swapped != name and swapped in _BRAND_LABELS:
+    if swapped != name and swapped in BRAND_LABELS:
         return True
     return any(_one_edit(name, b) for b in _EDIT_LABELS)
 
