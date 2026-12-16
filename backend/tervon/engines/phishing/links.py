@@ -22,8 +22,12 @@ _BRAND_LABELS = {d.split(".")[0]: frozenset(b["domains"]) for b in _BRANDS for d
 # One-edit matching uses only each brand's main name (the label of its first domain, so not
 # "icloud" -> "cloud"); shorter names are too close to ordinary words (apple/apply, adobe/adore).
 _MIN_EDIT_LABEL = 6
+# "finance" is a common word one letter from "binance"; Binance keeps the other brand rules.
+_NO_ONE_EDIT = frozenset({"binance"})
 _EDIT_LABELS = tuple(
-    label for b in _BRANDS if len(label := b["domains"][0].split(".")[0]) >= _MIN_EDIT_LABEL
+    label
+    for b in _BRANDS
+    if len(label := b["domains"][0].split(".")[0]) >= _MIN_EDIT_LABEL and label not in _NO_ONE_EDIT
 )
 _LOOKALIKE_SWAPS = (("rn", "m"), ("vv", "w"), ("0", "o"), ("1", "l"))
 

@@ -143,12 +143,10 @@ def test_url_brand_lookalike_ignores_benign() -> None:
         assert "url.brand_lookalike" in _rules(url), url
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open: 'finance' is one letter from the main brand name 'binance'; needs an owner call",
-)
 def test_finance_is_not_a_binance_lookalike() -> None:
     assert "url.brand_lookalike" not in _rules("https://finance.example/")
+    # Binance is only left out of one-edit matching; its other brand rule still applies.
+    assert "url.brand_in_subdomain" in _rules("https://binance.com.wallet-check.test/")
 
 
 def test_url_subdomain_depth_fires() -> None:
