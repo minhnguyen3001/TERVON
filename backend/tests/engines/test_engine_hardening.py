@@ -54,6 +54,7 @@ def test_db_columns_use_shared_limits() -> None:
         "cwe",
         "prediction",
         "file_path",
+        "rule_id",
         "engine",
         "engine_version",
     }
