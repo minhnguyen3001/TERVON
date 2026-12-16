@@ -38,10 +38,8 @@ import threading
 import time
 from collections.abc import Callable
 from functools import lru_cache
-from pathlib import Path
 from typing import IO, Any, Literal
 
-import tervon
 from tervon.engines import register_builtin_engines
 from tervon.engines.base import AnalysisInput, EngineResult, FindingData
 from tervon.engines.registry import get_engine
@@ -60,9 +58,6 @@ _EXIT_NOT_ISOLATED = 75  # the child found a network interface that is up
 _READY = b"R"
 _MODULE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*\Z", re.ASCII)
 _CHILD_ENV = {"PATH": os.defpath}
-# The directory that holds the tervon package. The child does not run there: its cwd is an
-# empty temp dir, so ../.env and friends are not reachable by relative path.
-_CODE_ROOT = Path(tervon.__file__).resolve().parents[1]
 _warned_none = False
 
 
@@ -132,7 +127,7 @@ def _probe_unshare(unshare: str) -> tuple[str, ...] | None:
 
 
 def _network_wrapper(mode: IsolationMode) -> list[str]:
-    """Command prefix that cuts the child off the network. Task 17 may swap this out."""
+    """Command prefix that cuts the child off the network (`unshare --map-current-user --net`)."""
     global _warned_none
     if mode == "none":
         if not _warned_none:
@@ -161,7 +156,7 @@ def _limits(timeout_s: float, memory_bytes: int) -> Callable[[], None]:
             (resource.RLIMIT_FSIZE, 0, True),
             (resource.RLIMIT_CPU, cpu, True),
             (resource.RLIMIT_AS, memory_bytes, linux),  # macOS refuses RLIMIT_AS
-            (resource.RLIMIT_NPROC, 0, False),  # root ignores it
+            (resource.RLIMIT_NPROC, 0, False),  # root ignores it; the worker runs as uid 10001
         ):
             try:
                 resource.setrlimit(limit, (value, value))
@@ -307,9 +302,9 @@ def _run_child(
             raise AnalysisTimeout() from None
     finally:
         _stop(proc)
-        # shortcut: a grandchild that escaped the process group (only possible where
-        # RLIMIT_NPROC is ignored, i.e. as root) can keep stdin open and strand this daemon
-        # thread; Task 17's container/cgroup confinement closes that gap.
+        # shortcut: a grandchild that escaped the process group could keep stdin open and
+        # strand this daemon thread. RLIMIT_NPROC=0 stops the child forking because the worker
+        # runs as uid 10001 (not root); add a per-child cgroup if a worker ever runs as root.
         writer.join(timeout=5)
         proc.stdout.close()
     return proc.returncode, reply

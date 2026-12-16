@@ -2,10 +2,12 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+import tervon
 import tervon.workers.isolation as iso
 from tervon.engines.base import AnalysisInput, Severity
 from tervon.intake.indicators import Indicator, IndicatorKind
@@ -218,7 +220,8 @@ def test_harden_process_is_safe_on_any_platform() -> None:
 def test_child_runs_in_an_empty_temp_dir_that_is_removed() -> None:
     cwd, listing = run("t_cwd").findings[0].evidence.split("|")
     assert listing == ""
-    assert os.path.realpath(cwd) != os.path.realpath(iso._CODE_ROOT)
+    # Not the code root: ../.env and friends must not be reachable by relative path.
+    assert os.path.realpath(cwd) != os.path.realpath(Path(tervon.__file__).resolve().parents[1])
     assert not os.path.exists(cwd)
 
 

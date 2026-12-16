@@ -6,7 +6,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Public placeholder: fine for local dev, refused when cookie_secure (production) is on.
 DEV_SERVER_SECRET = "dev-only-insecure-server-secret"
-# Known placeholders (compared case-insensitively); never valid in production.
+# Known placeholders (compared case-insensitively); always refused, except the exact dev default
+# outside production.
 _PLACEHOLDER_SECRETS = {
     DEV_SERVER_SECRET,
     "replace-me",
@@ -67,10 +68,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _refuse_dev_secret_in_production(self) -> Self:
-        weak = (
-            self.server_secret.lower() in _PLACEHOLDER_SECRETS
-            or len(self.server_secret) < _MIN_SECRET_LEN
-        )
+        placeholder = self.server_secret.lower() in _PLACEHOLDER_SECRETS
+        # A published placeholder is never a key; only the built-in dev default runs in dev.
+        if placeholder and self.server_secret != DEV_SERVER_SECRET:
+            raise ValueError("set TERVON_SERVER_SECRET to a random value, not the placeholder")
+        weak = placeholder or len(self.server_secret) < _MIN_SECRET_LEN
         if self.cookie_secure and weak:
             raise ValueError(
                 "set TERVON_SERVER_SECRET to a random value of 32+ characters in production"

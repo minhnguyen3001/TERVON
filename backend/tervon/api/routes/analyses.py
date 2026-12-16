@@ -32,7 +32,7 @@ from tervon.core.config import Settings
 from tervon.db.models import Analysis, AnalysisEvent, Finding, Indicator
 from tervon.db.scoping import scoped
 from tervon.intake.archives import UnsafeArchive, UploadTooLarge, read_zip_safely
-from tervon.intake.detect import detect_input_type
+from tervon.intake.detect import detect_input_type, looks_like_zip
 from tervon.intake.types import InputType
 from tervon.limits import SEVERITIES
 from tervon.services.audit import audit
@@ -103,6 +103,9 @@ class AnalysisSummary(BaseModel):
 class AnalysisOut(AnalysisSummary):
     findings: list[FindingOut]
     indicators: list[IndicatorOut]
+    # True when there were more than _MAX_ITEMS rows and only the first ones are listed.
+    findings_truncated: bool
+    indicators_truncated: bool
 
 
 class AnalysisList(BaseModel):
@@ -178,7 +181,9 @@ def _parse_json(body: bytes) -> tuple[bool, bytes]:
 
 def _classify(filename: str | None, data: bytes, is_url: bool, settings: Settings) -> InputType:
     """Detect the type and validate archives. Caller enforced the size limit first."""
-    if data.startswith(_ZIP_MAGICS):
+    # Magic bytes catch corrupt zips; looks_like_zip catches what detection itself would open
+    # (zipfile accepts junk before the archive), so nothing is typed by an unchecked archive.
+    if data.startswith(_ZIP_MAGICS) or looks_like_zip(data):
         try:
             read_zip_safely(
                 data, settings.max_archive_files, settings.max_archive_uncompressed_bytes
@@ -260,22 +265,25 @@ def _get_owned(db: Session, principal: Principal, analysis_id: UUID) -> Analysis
 def get_analysis(analysis_id: UUID, principal: CurrentPrincipal, db: DbSession) -> AnalysisOut:
     analysis = _get_owned(db, principal, analysis_id)
     rank = case({s: i for i, s in enumerate(SEVERITIES)}, value=Finding.severity)
+    # One extra row probes whether the list was cut at the cap.
     findings = db.scalars(
         scoped(select(Finding), Finding, principal.org_id)
         .where(Finding.analysis_id == analysis_id)
         .order_by(rank.desc(), Finding.id)
-        .limit(_MAX_ITEMS)
-    )
+        .limit(_MAX_ITEMS + 1)
+    ).all()
     indicators = db.scalars(
         scoped(select(Indicator), Indicator, principal.org_id)
         .where(Indicator.analysis_id == analysis_id)
         .order_by(Indicator.kind, Indicator.value)
-        .limit(_MAX_ITEMS)
-    )
+        .limit(_MAX_ITEMS + 1)
+    ).all()
     return AnalysisOut(
         **AnalysisSummary.model_validate(analysis).model_dump(),
-        findings=[FindingOut.model_validate(f) for f in findings],
-        indicators=[IndicatorOut.model_validate(i) for i in indicators],
+        findings=[FindingOut.model_validate(f) for f in findings[:_MAX_ITEMS]],
+        indicators=[IndicatorOut.model_validate(i) for i in indicators[:_MAX_ITEMS]],
+        findings_truncated=len(findings) > _MAX_ITEMS,
+        indicators_truncated=len(indicators) > _MAX_ITEMS,
     )
 
 

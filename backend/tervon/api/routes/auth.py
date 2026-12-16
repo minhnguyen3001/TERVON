@@ -113,6 +113,9 @@ def register(body: RegisterIn, request: Request, response: Response, db: DbSessi
     enforce_limit(request, db, "register", request.app.state.settings.register_limit_per_hour)
     with _hash_slot(request):  # enforce_limit committed: no connection held while waiting
         password_hash = hash_password(body.password)
+    # Check first: a unique-index violation makes Postgres log the email (DETAIL line).
+    if db.scalar(select(User.id).where(User.email == body.email)) is not None:
+        raise HTTPException(409, "Email already registered")
     org = Organization(kind="standard")
     db.add(org)
     db.flush()
@@ -120,7 +123,7 @@ def register(body: RegisterIn, request: Request, response: Response, db: DbSessi
     db.add(user)
     try:
         db.flush()
-    except IntegrityError:
+    except IntegrityError:  # a concurrent registration won the race; Postgres logs this one
         db.rollback()
         raise HTTPException(409, "Email already registered") from None
     audit(db, _principal(user), "auth.register", f"user:{user.id}")

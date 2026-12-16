@@ -6,7 +6,7 @@ import zipfile
 
 import pytest
 
-from tervon.intake.detect import detect_input_type
+from tervon.intake.detect import detect_input_type, looks_like_zip
 from tervon.intake.types import InputType
 
 PCAP = bytes.fromhex("d4c3b2a1") + b"\x02\x00\x04\x00" + b"\x00" * 16
@@ -31,7 +31,7 @@ def test_pcap_is_network_capture() -> None:
 
 
 def test_input_type_values_are_lowercase_names() -> None:
-    assert InputType.NETWORK_CAPTURE == "network_capture"
+    assert InputType.NETWORK_CAPTURE.value == "network_capture"
     assert all(t.value == t.name.lower() for t in InputType)
 
 
@@ -186,3 +186,10 @@ def test_random_bytes_never_raise() -> None:
             assert isinstance(detect_input_type("f.eml", os.urandom(size)), InputType)
             blob = bytes(rng.choice(b"PK\x03\x04\x05\x06%PDF-:\n ") for _ in range(size))
             assert isinstance(detect_input_type(None, blob), InputType)
+
+
+def test_looks_like_zip_matches_what_detection_opens() -> None:
+    real = make_zip(["proj/package.json"])
+    assert looks_like_zip(real) and looks_like_zip(b"PKJUNK" + real)
+    assert detect_input_type(None, b"PKJUNK" + real) is InputType.REPOSITORY
+    assert not looks_like_zip(b"PK not an archive") and not looks_like_zip(b"junk" + real)

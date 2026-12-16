@@ -78,6 +78,38 @@ def test_env_example_secret_refused_in_production() -> None:
         Settings(_env_file=None, cookie_secure=True, server_secret=line.split("=", 1)[1])
 
 
+def test_env_example_secret_refused_without_cookie_secure() -> None:
+    # Compose defaults cookie_secure to false: `cp .env.example .env` must still not start.
+    example = (Path(__file__).resolve().parents[3] / ".env.example").read_text()
+    line = next(x for x in example.splitlines() if x.startswith("TERVON_SERVER_SECRET="))
+    with pytest.raises(ValidationError, match="TERVON_SERVER_SECRET"):
+        _settings(cookie_secure=False, server_secret=line.split("=", 1)[1])
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "replace-me",
+        "Change-Me",
+        "CHANGEME",
+        "secret",
+        "generate-with-openssl-rand-hex-32",
+        "GENERATE-WITH-OPENSSL-RAND-HEX-32",
+        '"generate-with-openssl-rand-hex-32"',
+        "  'replace-me'  ",
+    ],
+)
+def test_placeholder_secret_refused_even_in_dev(secret: str) -> None:
+    with pytest.raises(ValidationError, match="TERVON_SERVER_SECRET"):
+        _settings(cookie_secure=False, server_secret=secret)
+
+
+def test_dev_default_and_short_secret_still_fine_in_dev(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.delenv("TERVON_SERVER_SECRET", raising=False)
+    assert _settings().server_secret == DEV_SERVER_SECRET
+    assert _settings(server_secret="short-but-random-Xk3").server_secret == "short-but-random-Xk3"
+
+
 def test_random_secret_accepted_and_dev_default_fine_in_dev() -> None:
     s = Settings(_env_file=None, cookie_secure=True, server_secret=secrets.token_hex(32))
     assert s.cookie_secure

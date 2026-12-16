@@ -74,6 +74,11 @@ def _zip_names(data: bytes) -> list[str] | None:
         return None
 
 
+def looks_like_zip(data: bytes) -> bool:
+    """True when detection would treat `data` as a zip: callers must validate it as one."""
+    return _zip_names(data) is not None
+
+
 def _is_ooxml(names: list[str]) -> bool:
     return "[Content_Types].xml" in names and any(
         n.startswith(("word/", "xl/", "ppt/")) for n in names

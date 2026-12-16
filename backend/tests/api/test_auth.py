@@ -1,9 +1,10 @@
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
-from sqlalchemy import func, select, update
+from sqlalchemy import Engine, event, func, select, update
 from sqlalchemy.orm import Session
 
 from tervon.core.security import hash_password
@@ -15,7 +16,8 @@ BAD_LOGIN = {"detail": "Invalid email or password"}
 
 
 def register(client: TestClient, email: str = "owner@example.test") -> Response:
-    return client.post("/api/v1/auth/register", json={"email": email, "password": PW})
+    r: Response = client.post("/api/v1/auth/register", json={"email": email, "password": PW})
+    return r
 
 
 def add_user(db: Session, org_id: object, email: str, role: str) -> None:
@@ -47,7 +49,7 @@ def test_wrong_password_401_same_message_as_unknown_email(
     import tervon.api.routes.auth as auth_routes
 
     calls: list[str] = []
-    real_verify = auth_routes.verify_password
+    real_verify = auth_routes.verify_password  # type: ignore[attr-defined]
 
     def spy(pw: str, hashed: str) -> bool:
         calls.append(hashed)
@@ -163,6 +165,26 @@ def test_email_is_case_insensitive(client: TestClient) -> None:
     client.cookies.clear()
     r = client.post("/api/v1/auth/login", json={"email": "FOO@example.TEST", "password": PW})
     assert r.status_code == 200
+
+
+def test_duplicate_register_409_without_insert(client: TestClient, db_engine: Engine) -> None:
+    # A unique-index violation makes Postgres log the email in its DETAIL line: never try it.
+    assert register(client).status_code == 201
+    client.cookies.clear()
+    statements: list[str] = []
+
+    def record(*args: Any) -> None:
+        statements.append(args[2])
+
+    event.listen(db_engine, "before_cursor_execute", record)
+    try:
+        r = register(client)
+    finally:
+        event.remove(db_engine, "before_cursor_execute", record)
+    assert r.status_code == 409 and r.json() == {"detail": "Email already registered"}
+    assert any("FROM user_account" in s for s in statements)
+    inserts = ("INSERT INTO user_account", "INSERT INTO organization")
+    assert not any(s.startswith(inserts) for s in statements)
 
 
 @pytest.mark.parametrize("password", ["x" * 11, "x" * 129])

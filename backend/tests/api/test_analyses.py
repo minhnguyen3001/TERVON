@@ -26,6 +26,7 @@ from tervon.db.models import (
     AnalysisPayload,
     AuthSession,
     Finding,
+    Indicator,
     Organization,
     User,
 )
@@ -281,6 +282,36 @@ def test_malicious_zip_400_and_nothing_stored(owner: TestClient, db: Session) ->
     assert count(db, Analysis) == 0 and count(db, AnalysisPayload) == 0
 
 
+def test_junk_prefixed_malicious_zip_400_and_nothing_stored(owner: TestClient, db: Session) -> None:
+    # zipfile tolerates bytes before the archive and detection opens anything starting "PK".
+    evil = b"PKJUNK" + make_zip(
+        {"../../etc/evil": SECRET, "proj/package.json": b"{}", "proj/a.js": b"1"}
+    )
+    r = upload(owner, evil, "repo.zip")
+    assert r.status_code == 400
+    assert r.json() == {"detail": "Archive rejected: unsafe or malformed"}
+    assert count(db, Analysis) == 0 and count(db, AnalysisPayload) == 0
+
+
+def test_junk_prefixed_benign_zip_validated_before_repository(
+    owner: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tervon.intake.archives import read_zip_safely
+
+    calls: list[int] = []
+
+    def spy(data: bytes, max_files: int, max_total: int) -> dict[str, bytes]:
+        calls.append(len(data))
+        return read_zip_safely(data, max_files, max_total)
+
+    monkeypatch.setattr("tervon.api.routes.analyses.read_zip_safely", spy)
+    benign = b"PKJUNK" + make_zip({"proj/package.json": b"{}", "proj/a.js": b"1"})
+    r = upload(owner, benign, "proj.zip")
+    assert r.status_code == 202
+    assert owner.get(f"{URL}/{r.json()['id']}").json()["input_type"] == "repository"
+    assert calls == [len(benign)]
+
+
 def test_unauthenticated_401(client: TestClient) -> None:
     assert client.post(URL, json={"text": "x"}).status_code == 401
     assert upload(client, b"data").status_code == 401
@@ -504,6 +535,54 @@ def test_findings_ordered_by_severity_then_id(owner: TestClient, db: Session) ->
     findings = owner.get(f"{URL}/{analysis_id}").json()["findings"]
     assert [f["severity"] for f in findings] == ["CRITICAL", "HIGH", "LOW", "INFO"]
     assert findings[0]["cwe"] == "CWE-79" and findings[0]["line_start"] == 3
+
+
+def test_result_lists_flag_truncation(
+    owner: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tervon.api.routes.analyses as analyses_mod
+
+    monkeypatch.setattr(analyses_mod, "_MAX_ITEMS", 2)
+    analysis_id = UUID(owner.post(URL, json={"text": "x"}).json()["id"])
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["findings_truncated"] is False and body["indicators_truncated"] is False
+
+    def add(findings: int, indicators: int) -> None:
+        for n in range(findings):
+            db.add(
+                Finding(
+                    org_id=analysis.org_id,
+                    analysis_id=analysis_id,
+                    category="c",
+                    severity="LOW",
+                    evidence=f"e{n}",
+                    explanation="x",
+                    remediation="r",
+                    engine="t",
+                    engine_version="1",
+                )
+            )
+        for n in range(indicators):
+            db.add(
+                Indicator(
+                    org_id=analysis.org_id, analysis_id=analysis_id, kind="domain", value=f"d{n}"
+                )
+            )
+        db.commit()
+
+    add(2, 2)  # exactly at the cap: complete, not truncated
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert len(body["findings"]) == 2 and body["findings_truncated"] is False
+    assert len(body["indicators"]) == 2 and body["indicators_truncated"] is False
+    add(1, 0)
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert len(body["findings"]) == 2 and body["findings_truncated"] is True
+    assert body["indicators_truncated"] is False
+    add(0, 1)
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert len(body["indicators"]) == 2 and body["indicators_truncated"] is True
 
 
 # --- fix round 1 ---
