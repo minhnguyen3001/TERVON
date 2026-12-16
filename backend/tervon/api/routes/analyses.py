@@ -36,6 +36,7 @@ from tervon.intake.detect import detect_input_type, looks_like_zip
 from tervon.intake.types import InputType
 from tervon.limits import SEVERITIES
 from tervon.services.audit import audit
+from tervon.verdict import NO_RULE_MATCHED, did_not_check, verdict
 from tervon.workers.queue import enqueue
 
 router = APIRouter(prefix="/analyses", tags=["analyses"])
@@ -108,6 +109,10 @@ class AnalysisOut(AnalysisSummary):
     # True when there were more than _MAX_ITEMS rows and only the first ones are listed.
     findings_truncated: bool
     indicators_truncated: bool
+    # Null until the analysis succeeded. See tervon.verdict and the README.
+    verdict: str | None
+    verdict_summary: str | None
+    did_not_check: list[str]
 
 
 class AnalysisList(BaseModel):
@@ -280,8 +285,33 @@ def get_analysis(analysis_id: UUID, principal: CurrentPrincipal, db: DbSession) 
         .order_by(Indicator.kind, Indicator.value)
         .limit(_MAX_ITEMS + 1)
     ).all()
+    done = analysis.status == "succeeded"
+    result, summary = None, None
+    if done:
+        # Over every finding, not just the capped list above.
+        pairs = db.execute(
+            scoped(select(Finding.engine, Finding.severity), Finding, principal.org_id).where(
+                Finding.analysis_id == analysis_id
+            )
+        )
+        result = verdict([(engine, sev) for engine, sev in pairs])
+        top_plain = db.scalar(
+            scoped(select(Finding.plain), Finding, principal.org_id)
+            .where(
+                Finding.analysis_id == analysis_id,
+                Finding.engine == "phishing",
+                Finding.plain.is_not(None),
+            )
+            .order_by(rank.desc(), Finding.id)
+            .limit(1)
+        )
+        # A verdict above "no rule matched" never carries the "no rule matched" sentence.
+        summary = top_plain or (NO_RULE_MATCHED if result == "no_rule_matched" else None)
     return AnalysisOut(
         **AnalysisSummary.model_validate(analysis).model_dump(),
+        verdict=result,
+        verdict_summary=summary,
+        did_not_check=list(did_not_check(analysis.input_type)) if done else [],
         findings=[FindingOut.model_validate(f) for f in findings[:_MAX_ITEMS]],
         indicators=[IndicatorOut.model_validate(i) for i in indicators[:_MAX_ITEMS]],
         findings_truncated=len(findings) > _MAX_ITEMS,

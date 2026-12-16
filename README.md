@@ -94,6 +94,15 @@ In the Docker stack every browser request reaches the API through the dashboard.
 visitors share one rate-limit identity (the dashboard's address). Behind a reverse proxy that
 appends the client address to `X-Forwarded-For`, set `TERVON_TRUSTED_PROXY_COUNT=1` in `.env`.
 
+## Verdict
+
+A finished analysis returns `verdict`, `verdict_summary` and `did_not_check`. The verdict is
+computed from findings only, ignoring those of the indicator inventory (it lists, it never
+judges): any HIGH or CRITICAL finding gives `dangerous`; otherwise any MEDIUM, or two or more
+LOW, gives `suspicious`; otherwise `no_rule_matched`. It is null until the analysis has
+succeeded. TERVON never calls anything safe: the clean result reads "No rule matched. TERVON
+cannot prove something is safe.", and `did_not_check` always lists what was not examined.
+
 ## Samples and data
 
 All samples are synthetic: they were written or generated for demonstration and contain no

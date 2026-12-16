@@ -947,3 +947,72 @@ def test_slot_response_releases_even_if_body_never_starts(fail_on_start: bool) -
 
     asyncio.run(scenario())
     assert began == [] and slots.active() == 0
+
+
+def add_finding(
+    db: Session, analysis_id: UUID, engine: str, severity: str, plain: str | None
+) -> None:
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None
+    db.add(
+        Finding(
+            org_id=analysis.org_id,
+            analysis_id=analysis_id,
+            category="c",
+            severity=severity,
+            evidence="e",
+            explanation="x",
+            remediation="r",
+            engine=engine,
+            engine_version="1",
+            plain=plain,
+        )
+    )
+    db.commit()
+
+
+def test_verdict_null_until_finished(owner: TestClient, db: Session) -> None:
+    analysis_id = UUID(owner.post(URL, json={"text": "x"}).json()["id"])
+    add_finding(db, analysis_id, "phishing", "CRITICAL", "A plain sentence.")
+    for status in ("queued", "running", "failed", "expired"):
+        db.execute(update(Analysis).where(Analysis.id == analysis_id).values(status=status))
+        db.commit()
+        body = owner.get(f"{URL}/{analysis_id}").json()
+        assert body["verdict"] is None and body["verdict_summary"] is None
+        assert body["did_not_check"] == []
+
+
+def test_did_not_check_always_present_when_finished(owner: TestClient, db_engine: Engine) -> None:
+    for data, name, extra in [
+        (b"see https://evil.example.test/x", "mail.eml", False),
+        (make_zip({"pyproject.toml": b"[project]\n", "a.py": b"print(1)\n"}), "repo.zip", True),
+    ]:
+        analysis_id = upload(owner, data, name).json()["id"]
+        run_worker(db_engine)
+        body = owner.get(f"{URL}/{analysis_id}").json()
+        assert body["status"] == "succeeded"
+        assert "Threat-feed listings" in body["did_not_check"]
+        assert ("Phishing in this input type is not analysed yet" in body["did_not_check"]) is extra
+
+
+def test_clean_result_never_contains_the_word_safe_except_in_the_negated_sentence(
+    owner: TestClient, db_engine: Engine
+) -> None:
+    analysis_id = upload(owner, b"see https://evil.example.test/x", "mail.eml").json()["id"]
+    run_worker(db_engine)
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["verdict"] == "no_rule_matched"
+    assert body["verdict_summary"] == "No rule matched. TERVON cannot prove something is safe."
+    visible = [body["verdict"], body["verdict_summary"], *body["did_not_check"]]
+    text = " ".join(visible).replace("cannot prove something is safe", "")
+    assert "safe" not in text.lower()
+
+
+def test_verdict_and_summary_from_phishing_findings(owner: TestClient, db: Session) -> None:
+    analysis_id = UUID(owner.post(URL, json={"text": "x"}).json()["id"])
+    db.execute(update(Analysis).where(Analysis.id == analysis_id).values(status="succeeded"))
+    add_finding(db, analysis_id, "phishing", "MEDIUM", "Medium one.")
+    add_finding(db, analysis_id, "phishing", "HIGH", "High one.")
+    add_finding(db, analysis_id, "indicator_inventory", "CRITICAL", "Ignored.")
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["verdict"] == "dangerous" and body["verdict_summary"] == "High one."
