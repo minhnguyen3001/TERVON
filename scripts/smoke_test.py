@@ -256,7 +256,10 @@ def analyze_samples(s: Smoke) -> str:
         check(a["status"] == "succeeded", f"analysis of {a['input_type']} ended {a['status']}")
         engines = {f["engine"] for f in a["findings"]}
         check(len(a["findings"]) >= 1, f"analysis of {a['input_type']} has no findings")
-        check(engines == {"indicator_inventory"}, f"unexpected engines {sorted(engines)}")
+        check(
+            "indicator_inventory" in engines and engines <= {"indicator_inventory", "phishing"},
+            f"unexpected engines {sorted(engines)}",
+        )
         findings += len(a["findings"])
     took = time.monotonic() - started
     return (
