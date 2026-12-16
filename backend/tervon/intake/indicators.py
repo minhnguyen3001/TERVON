@@ -51,7 +51,7 @@ class Indicator:
     value: str
 
 
-_SCAN_BYTES = 5 * 1024 * 1024
+SCAN_BYTES = 5 * 1024 * 1024
 _MAX_VALUE_LEN = 2048
 _MAX_DISCOVERED = 2000
 _MAX_FILENAME_LEN = 255
@@ -87,7 +87,7 @@ def extract_indicators(
         return list(found)
 
     limit = len(found) + _MAX_DISCOVERED
-    text = _decode(data[:_SCAN_BYTES])
+    text = decode_text(data[:SCAN_BYTES])
     for old, new in _REFANG:
         text = text.replace(old, new)
     for token in text.translate(_DELIMITERS).split():
@@ -103,7 +103,7 @@ def extract_indicators(
     return list(found)
 
 
-def _decode(head: bytes) -> str:
+def decode_text(head: bytes) -> str:
     if head.startswith(_UTF16_BOMS):
         return head.decode("utf-16", errors="replace")
     sample = head[:4096]

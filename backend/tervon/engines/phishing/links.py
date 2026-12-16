@@ -19,8 +19,12 @@ _BRANDS = json.loads((Path(__file__).parent / "brands.json").read_text(encoding=
 _OWN_DOMAINS = frozenset(d for b in _BRANDS for d in b["domains"])
 # Brand name label (paypal) -> that brand's own registered domains.
 _BRAND_LABELS = {d.split(".")[0]: frozenset(b["domains"]) for b in _BRANDS for d in b["domains"]}
-# Shorter names are too close to ordinary words (apple/apply, adobe/adore) for one-edit matching.
+# One-edit matching uses only each brand's main name (the label of its first domain, so not
+# "icloud" -> "cloud"); shorter names are too close to ordinary words (apple/apply, adobe/adore).
 _MIN_EDIT_LABEL = 6
+_EDIT_LABELS = tuple(
+    label for b in _BRANDS if len(label := b["domains"][0].split(".")[0]) >= _MIN_EDIT_LABEL
+)
 _LOOKALIKE_SWAPS = (("rn", "m"), ("vv", "w"), ("0", "o"), ("1", "l"))
 
 _SHORTENERS = frozenset(
@@ -121,7 +125,7 @@ def _lookalike(name: str) -> bool:
         swapped = swapped.replace(old, new)
     if swapped != name and swapped in _BRAND_LABELS:
         return True
-    return any(len(b) >= _MIN_EDIT_LABEL and _one_edit(name, b) for b in _BRAND_LABELS)
+    return any(_one_edit(name, b) for b in _EDIT_LABELS)
 
 
 def _one_edit(a: str, b: str) -> bool:

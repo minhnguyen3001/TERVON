@@ -11,6 +11,7 @@ from tervon.engines.phishing.rules import RULES
 from tervon.intake.indicators import Indicator, IndicatorKind, extract_indicators
 from tervon.intake.types import InputType
 from tervon.limits import FINDING_LIMITS, MAX_PLAIN_CHARS
+from tervon.verdict import verdict
 from tervon.workers.isolation import run_isolated
 
 BACKEND_DIR = Path(__file__).resolve().parents[3]
@@ -136,6 +137,18 @@ def test_url_brand_lookalike_fires() -> None:
 def test_url_brand_lookalike_ignores_benign() -> None:
     test_rule_ignores_benign("url.brand_lookalike")
     assert "url.brand_lookalike" not in _rules("https://examplebank.test/")
+    # A secondary brand domain's label (icloud) is not matched by one edit.
+    assert "url.brand_lookalike" not in _rules("https://cloud.dev/")
+    for url in ("https://goggle.com/", "https://amazom.de/"):
+        assert "url.brand_lookalike" in _rules(url), url
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="open: 'finance' is one letter from the main brand name 'binance'; needs an owner call",
+)
+def test_finance_is_not_a_binance_lookalike() -> None:
+    assert "url.brand_lookalike" not in _rules("https://finance.example/")
 
 
 def test_url_subdomain_depth_fires() -> None:
@@ -229,6 +242,23 @@ def test_engine_caps_findings_at_200() -> None:
     assert last.rule_id == "engine.truncated"
     assert last.severity is Severity.INFO
     assert last.plain == RULES["engine.truncated"].plain
+
+
+def test_exactly_200_findings_are_not_truncated() -> None:
+    findings = _run(" ".join(f"https://paypal.com@h{i}.test/" for i in range(200))).findings
+    assert len(findings) == 200
+    assert "engine.truncated" not in [f.rule_id for f in findings]
+
+
+def test_low_padding_never_hides_a_high_finding() -> None:
+    padding = " ".join(f"https://h{i}.test:8443/" for i in range(201))  # url.odd_port, LOW
+    text = f'{padding} <a href="javascript:steal()">x</a> https://paypal.com@evil.test/'
+    findings = _run(text).findings
+    assert len(findings) == 201
+    assert findings[-1].rule_id == "engine.truncated"
+    rules = [f.rule_id for f in findings]
+    assert rules[:2] == ["url.userinfo", "url.script_scheme"]
+    assert verdict([("phishing", str(f.severity)) for f in findings]) == "dangerous"
 
 
 def test_worst_case_input_is_bounded_in_time() -> None:

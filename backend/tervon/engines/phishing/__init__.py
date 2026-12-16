@@ -8,13 +8,14 @@ confidence stays None because these are rules, not a model.
 
 from collections.abc import Iterator
 
-from tervon.engines.base import AnalysisInput, EngineResult, FindingData
+from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severity
 from tervon.engines.phishing.links import url_rules
 from tervon.engines.phishing.rules import REMEDIATION, RULES
-from tervon.intake.indicators import _SCAN_BYTES, IndicatorKind, _decode
+from tervon.intake.indicators import SCAN_BYTES, IndicatorKind, decode_text
 from tervon.intake.types import InputType
 
 MAX_FINDINGS = 200
+_RANK = {severity: rank for rank, severity in enumerate(Severity)}  # INFO lowest
 _MAX_EVIDENCE = 2048
 _QUOTES = str.maketrans({c: " " for c in "<>\"'`\x00"})
 
@@ -25,17 +26,19 @@ class PhishingEngine:
     input_types = frozenset({InputType.URL, InputType.EMAIL, InputType.DOCUMENT, InputType.FILE})
 
     def analyze(self, item: AnalysisInput) -> EngineResult:
+        # Collect every hit (bounded: <=2000 URLs x 12 rules, script links capped below), then keep
+        # the most severe, so low-severity padding can never push a HIGH finding out of the list.
         hits: dict[tuple[str, str], None] = {}  # (rule id, offending value), first-seen order
-        urls = (i.value for i in item.indicators if i.kind == IndicatorKind.URL)
-        for value, rules in ((u, url_rules(u)) for u in urls):
-            hits.update(dict.fromkeys((rule, value) for rule in rules))
-            if len(hits) > MAX_FINDINGS:
-                break
+        for url in (i.value for i in item.indicators if i.kind == IndicatorKind.URL):
+            hits.update(dict.fromkeys((rule, url) for rule in url_rules(url)))
+        scripts: dict[tuple[str, str], None] = {}
         for token in _script_links(item.data):
-            if len(hits) > MAX_FINDINGS:
+            scripts.setdefault(("url.script_scheme", token))
+            if len(scripts) > MAX_FINDINGS:  # all one severity; more could never be listed
                 break
-            hits.setdefault(("url.script_scheme", token))
-        findings = [_finding(rule, value) for rule, value in list(hits)[:MAX_FINDINGS]]
+        hits.update(scripts)
+        ranked = sorted(hits, key=lambda hit: -_RANK[RULES[hit[0]].severity])  # stable
+        findings = [_finding(rule, value) for rule, value in ranked[:MAX_FINDINGS]]
         if len(hits) > MAX_FINDINGS:
             findings.append(_finding("engine.truncated", f"More than {MAX_FINDINGS} findings."))
         return EngineResult(findings=tuple(findings), indicators=())
@@ -56,7 +59,7 @@ def _finding(rule_id: str, evidence: str) -> FindingData:
 
 def _script_links(data: bytes) -> Iterator[str]:
     """javascript: and data:<type>/<subtype> links at a token start or right after `=`."""
-    for token in _decode(data[:_SCAN_BYTES]).translate(_QUOTES).split():
+    for token in decode_text(data[:SCAN_BYTES]).translate(_QUOTES).split():
         low = token.lower()
         for scheme in ("javascript:", "data:"):
             i = low.find(scheme)
