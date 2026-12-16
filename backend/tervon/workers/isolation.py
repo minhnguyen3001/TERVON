@@ -8,12 +8,13 @@ rebuilds through the validating FindingData/EngineResult constructors. No pickle
 The child gets: an empty environment (no TERVON_* secrets), rlimits (address space, CPU seconds,
 no core dumps, no file writes, no new processes where the OS allows), its own session so a
 timeout kills the whole process group, and in `strict` mode its own empty network namespace
-(entered as its own uid, so it holds no capabilities).
+(entered as its own uid, so it holds no capabilities) plus a seccomp filter that stops it making
+further namespaces (seccomp_child).
 Child stdout/stderr content is never logged; errors carry only exit statuses.
 
 This module is also the child's entry point (`python -m tervon.workers.isolation`), so it must
-import only the stdlib and tervon.engines / tervon.intake / tervon.limits, never the database
-layer or settings.
+import only the stdlib, tervon.engines / tervon.intake / tervon.limits and seccomp_child, never the
+database layer or settings.
 """
 
 import ctypes
@@ -45,6 +46,7 @@ from tervon.engines.base import AnalysisInput, EngineResult, FindingData
 from tervon.engines.registry import get_engine
 from tervon.intake.indicators import Indicator, IndicatorKind
 from tervon.intake.types import InputType
+from tervon.workers import seccomp_child
 
 log = logging.getLogger(__name__)
 
@@ -329,8 +331,12 @@ def _child_main() -> int:
     harden_process()
     stdin = sys.stdin.buffer
     header = json.loads(stdin.readline())
-    if header["strict"] and up_interfaces():
-        return _EXIT_NOT_ISOLATED
+    if header["strict"]:
+        if up_interfaces():
+            return _EXIT_NOT_ISOLATED
+        # No nested namespaces from here on. Before the ready byte, so a failed install is
+        # reported as "isolation unavailable", and before the input or any extra module loads.
+        seccomp_child.install_child_filter()
     sys.stdout.buffer.write(_READY)
     sys.stdout.flush()
     register_builtin_engines()

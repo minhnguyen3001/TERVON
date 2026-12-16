@@ -2,9 +2,13 @@
 run_isolated(extra_modules=...), so it must stay importable as `tests.workers.isolation_engines`
 from the backend directory and must not import the database layer."""
 
+import ctypes
+import errno
 import os
+import platform
 import socket
 import sys
+import threading
 import time
 
 from tervon.engines import registry
@@ -172,7 +176,81 @@ class Cwd(_Base):
         return _result(f"{os.getcwd()}|{','.join(os.listdir('.'))}")
 
 
+def _errno_result(rc: int) -> EngineResult:
+    err = ctypes.get_errno()
+    return _result(f"rc={rc};errno={errno.errorcode.get(err, err)}")
+
+
+class Unshare(_Base):
+    """Tries to make a nested user namespace with unshare(CLONE_NEWUSER)."""
+
+    name = "t_unshare"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        libc = ctypes.CDLL(None, use_errno=True)
+        return _errno_result(libc.unshare(0x10000000))
+
+
+class Setns(_Base):
+    """Tries setns() into its own user namespace (EINVAL without the filter, EPERM with it)."""
+
+    name = "t_setns"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        libc = ctypes.CDLL(None, use_errno=True)
+        fd = os.open("/proc/self/ns/user", os.O_RDONLY)
+        try:
+            return _errno_result(libc.setns(fd, 0))
+        finally:
+            os.close(fd)
+
+
+class CloneNewUser(_Base):
+    """Raw clone(CLONE_NEWUSER | SIGCHLD) through syscall(), bypassing libc's wrappers."""
+
+    name = "t_clone"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        from tervon.workers.seccomp_child import ARCHES
+
+        clone_nr = ARCHES[platform.machine()][3]
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        zero = ctypes.c_long(0)
+        rc = libc.syscall(
+            ctypes.c_long(clone_nr), ctypes.c_long(0x10000000 | 17), zero, zero, zero, zero
+        )
+        if rc == 0:  # the clone succeeded and this is the new process
+            os._exit(0)
+        if rc > 0:
+            os.waitpid(rc, 0)
+        return _errno_result(rc)
+
+
+class Threads(_Base):
+    """Starts Python threads, then reports their work and its own seccomp status."""
+
+    name = "t_threads"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        done: list[int] = []
+        workers = [threading.Thread(target=done.append, args=(i,)) for i in range(4)]
+        for t in workers:
+            t.start()
+        for t in workers:
+            t.join()
+        with open("/proc/self/status") as f:
+            status = dict(line.split(":\t", 1) for line in f.read().splitlines() if ":\t" in line)
+        return _result(
+            f"threads={sorted(done)};nnp={status['NoNewPrivs']};filters={status['Seccomp_filters']}"
+        )
+
+
 for _engine in (
+    Unshare(),
+    Setns(),
+    CloneNewUser(),
+    Threads(),
     Proc(),
     Caps(),
     Cwd(),

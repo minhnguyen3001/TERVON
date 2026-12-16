@@ -1,3 +1,5 @@
+import io
+import json
 import os
 import subprocess
 import sys
@@ -239,3 +241,92 @@ def test_child_failing_before_it_is_ready_is_isolation_failure_in_strict(
         run_isolated("t_echo", ITEM, 20, 512 * MB, "strict", extra_modules=HELPERS)
     with pytest.raises(EngineCrashed):  # without strict it is an ordinary crash
         run("t_echo")
+
+
+# --- In-child seccomp filter (strict mode): no nested namespaces -------------------------------
+
+
+def strict(name: str) -> Any:
+    return run_isolated(name, ITEM, 20, 512 * MB, "strict", extra_modules=HELPERS)
+
+
+@linux_only
+def test_child_cannot_unshare_user_namespace() -> None:
+    assert strict("t_unshare").findings[0].evidence == "rc=-1;errno=EPERM"
+
+
+@linux_only
+def test_child_cannot_setns() -> None:
+    assert strict("t_setns").findings[0].evidence == "rc=-1;errno=EPERM"
+
+
+@linux_only
+def test_child_clone_with_newuser_denied() -> None:
+    assert strict("t_clone").findings[0].evidence == "rc=-1;errno=EPERM"
+
+
+@linux_only
+def test_child_can_still_run_normal_engines_and_threads() -> None:
+    result = run_isolated("indicator_inventory", ITEM, 20, 512 * MB, "strict")
+    assert result.findings[0].category == "indicator-inventory"
+    assert strict("t_echo").findings[0].evidence == "hello ✓ body"
+    threads, nnp, filters = strict("t_threads").findings[0].evidence.split(";")
+    assert (threads, nnp) == ("threads=[0, 1, 2, 3]", "nnp=1")
+    # One filter more than a none-mode child, which inherits only what this process has.
+    none_filters = run("t_threads").findings[0].evidence.split(";")[2]
+    assert int(filters.removeprefix("filters=")) == int(none_filters.removeprefix("filters=")) + 1
+
+
+@linux_only
+def test_filter_failure_raises_isolation_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The child is another process, so the failing install is patched in there: the wrapper
+    # runs the child module with install_child_filter replaced by one that raises.
+    boom = (
+        "import runpy, tervon.workers.seccomp_child as s\n"
+        "def boom(): raise OSError('install failed')\n"
+        "s.install_child_filter = boom\n"
+        "runpy.run_module('tervon.workers.isolation', run_name='__main__')\n"
+    )
+    real = iso._network_wrapper("strict")
+    monkeypatch.setattr(iso, "_network_wrapper", lambda mode: [*real, sys.executable, "-c", boom])
+    with pytest.raises(IsolationUnavailable):
+        strict("t_echo")
+
+
+def _child_main_in_process(monkeypatch: pytest.MonkeyPatch, strict_mode: bool) -> io.BytesIO:
+    header = {
+        "engine": "indicator_inventory",
+        "modules": [],
+        "strict": strict_mode,
+        "input_type": "email",
+        "filename": "a.eml",
+        "indicators": [],
+    }
+    line = json.dumps(header).encode() + b"\n"
+    stdin, stdout = io.BytesIO(line + b"untrusted body"), io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(stdin))
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(stdout))
+    monkeypatch.setattr(iso, "up_interfaces", lambda: [])
+
+    def failing_install() -> None:
+        # Installed before the input is read and before the child says it is ready.
+        assert stdin.tell() == len(line)
+        assert stdout.getvalue() == b""
+        raise OSError("install failed")
+
+    monkeypatch.setattr("tervon.workers.seccomp_child.install_child_filter", failing_install)
+    return stdout
+
+
+def test_filter_installed_before_input_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdout = _child_main_in_process(monkeypatch, strict_mode=True)
+    with pytest.raises(OSError, match="install failed"):
+        iso._child_main()
+    assert stdout.getvalue() == b""  # no ready byte, so the parent reports isolation unavailable
+
+
+def test_noop_in_none_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdout = _child_main_in_process(monkeypatch, strict_mode=False)
+    assert iso._child_main() == 0
+    sys.stdout.flush()
+    assert stdout.getvalue()[:1] == b"R"
