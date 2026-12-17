@@ -270,11 +270,28 @@ def test_child_can_still_run_normal_engines_and_threads() -> None:
     result = run_isolated("indicator_inventory", ITEM, 20, 512 * MB, "strict")
     assert result.findings[0].category == "indicator-inventory"
     assert strict("t_echo").findings[0].evidence == "hello ✓ body"
-    threads, nnp, filters = strict("t_threads").findings[0].evidence.split(";")
-    assert (threads, nnp) == ("threads=[0, 1, 2, 3]", "nnp=1")
+    nnp, filters = strict("t_seccomp_status").findings[0].evidence.split(";")
+    assert nnp == "nnp=1"
     # One filter more than a none-mode child, which inherits only what this process has.
-    none_filters = run("t_threads").findings[0].evidence.split(";")[2]
+    none_filters = run("t_seccomp_status").findings[0].evidence.split(";")[1]
     assert int(filters.removeprefix("filters=")) == int(none_filters.removeprefix("filters=")) + 1
+    # The engine child cannot start threads anyway (RLIMIT_NPROC=0), so threads and a
+    # subprocess are proven in a plain filtered process: glibc's clone3 gets ENOSYS and falls
+    # back to clone.
+    script = (
+        "import subprocess, threading\n"
+        "from tervon.workers.seccomp_child import install_child_filter\n"
+        "install_child_filter()\n"
+        "done = []\n"
+        "ts = [threading.Thread(target=done.append, args=(i,)) for i in range(4)]\n"
+        "[t.start() for t in ts]; [t.join() for t in ts]\n"
+        "out = subprocess.run(['true']).returncode\n"
+        "print(sorted(done), out)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30, check=True
+    )
+    assert done.stdout == "[0, 1, 2, 3] 0\n"
 
 
 @linux_only
@@ -307,6 +324,7 @@ def _child_main_in_process(monkeypatch: pytest.MonkeyPatch, strict_mode: bool) -
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(stdin))
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(stdout))
     monkeypatch.setattr(iso, "up_interfaces", lambda: [])
+    monkeypatch.setattr(iso, "harden_process", lambda: None)  # keep pytest itself dumpable
 
     def failing_install() -> None:
         # Installed before the input is read and before the child says it is ready.

@@ -8,7 +8,6 @@ import os
 import platform
 import socket
 import sys
-import threading
 import time
 
 from tervon.engines import registry
@@ -227,30 +226,23 @@ class CloneNewUser(_Base):
         return _errno_result(rc)
 
 
-class Threads(_Base):
-    """Starts Python threads, then reports their work and its own seccomp status."""
+class SeccompStatus(_Base):
+    """Reports its own no_new_privs flag and seccomp filter count. (No threads here: the child's
+    RLIMIT_NPROC=0 already stops a non-root worker's child starting any.)"""
 
-    name = "t_threads"
+    name = "t_seccomp_status"
 
     def analyze(self, item: AnalysisInput) -> EngineResult:
-        done: list[int] = []
-        workers = [threading.Thread(target=done.append, args=(i,)) for i in range(4)]
-        for t in workers:
-            t.start()
-        for t in workers:
-            t.join()
         with open("/proc/self/status") as f:
             status = dict(line.split(":\t", 1) for line in f.read().splitlines() if ":\t" in line)
-        return _result(
-            f"threads={sorted(done)};nnp={status['NoNewPrivs']};filters={status['Seccomp_filters']}"
-        )
+        return _result(f"nnp={status['NoNewPrivs']};filters={status['Seccomp_filters']}")
 
 
 for _engine in (
     Unshare(),
     Setns(),
     CloneNewUser(),
-    Threads(),
+    SeccompStatus(),
     Proc(),
     Caps(),
     Cwd(),
