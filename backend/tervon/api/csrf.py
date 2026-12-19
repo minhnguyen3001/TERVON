@@ -9,6 +9,9 @@ from fastapi.responses import JSONResponse
 
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+# A browser extension's origin has no port. It matches only if listed in allowed_origins; it is
+# never the API's own origin, so any other extension ID is refused like any other site.
+_PORTLESS = {"chrome-extension"}
 
 Origin = tuple[str, str, int | None]
 
@@ -21,7 +24,11 @@ def _origin(url: str) -> Origin | None:
         port = parts.port
     except ValueError:
         return None
-    if parts.scheme not in _DEFAULT_PORTS or not parts.hostname:
+    if not parts.hostname:
+        return None
+    if parts.scheme in _PORTLESS:
+        return (parts.scheme, parts.hostname, None) if port is None else None
+    if parts.scheme not in _DEFAULT_PORTS:
         return None
     return parts.scheme, parts.hostname, port or _DEFAULT_PORTS[parts.scheme]
 

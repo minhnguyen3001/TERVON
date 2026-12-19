@@ -208,6 +208,17 @@ def test_allowed_origins_are_normalised(make_client) -> None:  # type: ignore[no
         assert client.post(LOGIN, json=CREDS, headers={"Origin": bad}).status_code == 403
 
 
+def test_listed_extension_origin_passes_and_other_extension_ids_are_refused(make_client) -> None:  # type: ignore[no-untyped-def]
+    ext = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+    client = make_client(allowed_origins=[ext])
+    assert client.post(LOGIN, json=CREDS, headers={"Origin": ext}).status_code == 401
+    other = "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba"
+    assert client.post(LOGIN, json=CREDS, headers={"Origin": other}).status_code == 403
+    # Not listed at all: refused, as before.
+    plain = make_client(allowed_origins=[])
+    assert plain.post(LOGIN, json=CREDS, headers={"Origin": ext}).status_code == 403
+
+
 def test_account_deleted_during_hash_gives_plain_401(
     client: TestClient, db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
