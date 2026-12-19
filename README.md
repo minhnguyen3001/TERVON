@@ -52,6 +52,9 @@ with AppArmor), allow them first:
 The stack serves plain HTTP on localhost. If you put TLS in front of it, set
 `TERVON_COOKIE_SECURE=true` and add the public origin to `TERVON_ALLOWED_ORIGINS` in `.env`.
 
+The dashboard sends a Content-Security-Policy with a fresh nonce on every page (no inline
+scripts without it) and forbids being framed, so its pages are rendered per request.
+
 Stop it with `docker compose down` (add `-v` to delete the database volume).
 
 ## Tests

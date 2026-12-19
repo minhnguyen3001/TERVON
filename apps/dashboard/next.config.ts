@@ -11,7 +11,7 @@ const nextConfig: NextConfig = {
   // Off: `next start` gzips by default, and the backend's event stream says no-store but not
   // no-transform, so gzip could hold live progress events back until the stream ends.
   compress: false,
-  // No Content-Security-Policy yet: Next's inline scripts need per-request nonces (Phase 2).
+  // The Content-Security-Policy is set per request (it carries a nonce) in src/proxy.ts.
   async headers() {
     return [
       {
