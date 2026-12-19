@@ -257,7 +257,7 @@ def analyze_samples(s: Smoke) -> str:
         engines = {f["engine"] for f in a["findings"]}
         check(len(a["findings"]) >= 1, f"analysis of {a['input_type']} has no findings")
         check(
-            "indicator_inventory" in engines and engines <= {"indicator_inventory", "phishing"},
+            "indicator_inventory" in engines and engines <= {"indicator_inventory", "phishing", "codebase"},
             f"unexpected engines {sorted(engines)}",
         )
         # The phishing engine must really run: every email or URL sample but the clean one has
