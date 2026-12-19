@@ -9,6 +9,7 @@ import time
 
 from tervon.engines import registry
 from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severity
+from tervon.engines.codebase import CodebaseEngine
 from tervon.engines.codebase.parsers import LANGUAGES, parse
 from tervon.intake.types import InputType
 from tests.engines.codebase.sources import HELLO, NESTED
@@ -67,6 +68,23 @@ class ParseBig(_Base):
         return _result(json.dumps(stats))
 
 
-for _engine in (ParseAll(), ParseBig()):
+class CodebaseMeasured(_Base):
+    """Runs the real codebase engine; reports its seconds, this child's peak RSS and the
+    findings (rule id to evidence)."""
+
+    name = "t_codebase_measured"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        t0 = time.perf_counter()
+        findings = CodebaseEngine().analyze(item).findings
+        stats = {
+            "seconds": time.perf_counter() - t0,
+            "rss_peak": _peak_rss_bytes(),
+            "findings": {f.rule_id: f.evidence for f in findings},
+        }
+        return _result(json.dumps(stats))
+
+
+for _engine in (ParseAll(), ParseBig(), CodebaseMeasured()):
     if not registry.is_registered(_engine.name):
         registry.register(_engine)

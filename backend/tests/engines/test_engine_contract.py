@@ -185,4 +185,5 @@ def test_import_registers_builtin_once() -> None:
     phishing = {InputType.URL, InputType.EMAIL, InputType.DOCUMENT, InputType.FILE, InputType.PAGE}
     for t in InputType:
         expected = ["indicator_inventory", "phishing"] if t in phishing else ["indicator_inventory"]
+        expected += ["codebase"] if t is InputType.REPOSITORY else []
         assert [e.name for e in engines_for(t)] == expected

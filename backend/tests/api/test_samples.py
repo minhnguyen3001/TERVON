@@ -182,7 +182,7 @@ def test_each_sample_analysis_completes_via_pipeline(owner: TestClient, db_engin
         )
         engines = {f["engine"] for f in done["findings"]}
         assert "indicator_inventory" in engines, sample_id
-        assert engines <= {"indicator_inventory", "phishing"}, sample_id
+        assert engines <= {"indicator_inventory", "phishing", "codebase"}, sample_id
     with Session(db_engine) as session:
         assert _count(session, AnalysisPayload) == 0
 
