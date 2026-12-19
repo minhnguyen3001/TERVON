@@ -12,14 +12,19 @@ website.
   server the extension was built for.
 - The popup first shows a preview: the exact address that will be sent, the TERVON server address,
   and "Do not send private pages". The address is cleaned first: no `#fragment`, no
-  `user:password@`, and any query value of 24 or more token characters (`A-Z a-z 0-9 _ -`) that is
-  not a plain word becomes `[redacted]` (names are kept). Only `http` and `https` pages can be sent.
+  `user:password@`, and query values that look like secrets become `[redacted]` (names are kept):
+  24 or more token characters (`A-Z a-z 0-9 _ -`) that are not plain words, also with `=`/`%3D`
+  padding or as a value-less pair; JWT-shaped values (three dot-separated parts); and slashed codes
+  such as `4/0A...` (24 or more characters, never a value starting with a URL scheme). Only `http`
+  and `https` pages can be sent, and at most 2048 characters (the server's limit).
 - "Send address" sends only that address. "Also send the page's form and link structure" reads the
   current tab once (allowed by `activeTab`) and shows the exact JSON before you send it: forms
   (method, action scheme, whether the action is on the same registered domain, password field,
   field types), link counts and whether there is a hidden frame. Never the title, text or any URL.
-  "Same registered domain" uses the last two labels of the host (three under a short second level
-  such as `co.uk`), not the full Public Suffix List the server uses.
+  "Same registered domain" uses the same Public Suffix List file as the server
+  (`backend/tervon/intake/public_suffix_list.dat`, bundled at build time) and the same algorithm;
+  host names stay inside the extension, only the counts and yes/no answers are sent. The tab's
+  address is read again before the page is read: if it changed since the preview, nothing is read.
 - Results are drawn with text nodes only, never HTML.
 - The anonymous demo session uses the dashboard's own proof-of-work solver
   (`apps/dashboard/src/lib/pow.ts`), bundled in, not a copy.
@@ -60,6 +65,10 @@ in a real browser in the next step. Requests are made from the popup page, not t
 so closing the popup stops a check in progress.
 
 ## Development
+
+`src/registeredDomain.cases.json` is the backend's answer for a table of hosts; regenerate it from
+`backend/` after updating the suffix list (`uv run python -c` with
+`tervon.intake.domains.registered_domain` over the same hosts) so the test keeps both in step.
 
 ```sh
 npm run lint && npm run typecheck && npm test && npm run build

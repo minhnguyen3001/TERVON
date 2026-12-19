@@ -1,6 +1,6 @@
 import { safeText } from "../../dashboard/src/lib/safeText";
 import { ClientError, TervonClient } from "./client";
-import { collectPageFeatures, type PageFeatures } from "./pageFeatures";
+import { collectPageStructure, toPageFeatures, type PageFeatures } from "./pageFeatures";
 import { sanitizeUrl } from "./sanitize";
 
 // The website's fixed wording (dashboard VerdictBanner and ResultsView; a test keeps them equal).
@@ -17,6 +17,9 @@ const NOT_FINISHED = "The analysis did not finish.";
 const TOO_LONG = "The check is taking longer than expected. Please try again later.";
 const TERMINAL = ["succeeded", "failed", "expired"];
 const MAX_POLLS = 300;
+const MAX_ADDRESS = 2048; // the backend's longest accepted address
+const TOO_LONG_ADDRESS = `This address is longer than ${MAX_ADDRESS} characters, the most TERVON accepts, so it cannot be sent.`;
+const TAB_CHANGED = "This tab now shows a different page. Close this window and try again.";
 
 export type PopupClient = Pick<TervonClient, "startSession" | "analyzeUrl" | "analyzePage" | "getResult">;
 
@@ -26,6 +29,8 @@ export type PopupOptions = {
   server: string;
   client: PopupClient;
   collect: (tabId: number, url: string) => Promise<PageFeatures>;
+  /** The tab's address now, read again before its structure is collected. */
+  currentUrl: (tabId: number) => Promise<string>;
   pollMs?: number;
 };
 
@@ -49,7 +54,7 @@ const isVerdict = (v: unknown): v is keyof typeof VERDICT_TITLES => typeof v ===
 
 /** Preview first; send only on a button press; then poll and show the result. */
 export function startPopup(root: HTMLElement, opts: PopupOptions): void {
-  const { target, server, client, collect, pollMs = 1000 } = opts;
+  const { target, server, client, collect, currentUrl, pollMs = 1000 } = opts;
   const show = (...nodes: Node[]) => root.replaceChildren(...nodes);
   const url = sanitizeUrl(target.url);
   if (!url) {
@@ -138,6 +143,11 @@ export function startPopup(root: HTMLElement, opts: PopupOptions): void {
     banner.focus();
   }
 
+  if (url.length > MAX_ADDRESS) {
+    show(...where, el("p", TOO_LONG_ADDRESS, { role: "alert" }));
+    return;
+  }
+
   const sendAddress = button("Send address", () => send(() => client.analyzeUrl(url)));
   const actions: Node[] = [sendAddress];
   const tabId = target.tabId;
@@ -146,6 +156,10 @@ export function startPopup(root: HTMLElement, opts: PopupOptions): void {
       button("Also send the page's form and link structure", async () => {
         let features: PageFeatures;
         try {
+          if (sanitizeUrl(await currentUrl(tabId)) !== url) {
+            show(el("p", TAB_CHANGED, { role: "alert" }));
+            return;
+          }
           features = await collect(tabId, url);
         } catch {
           show(el("p", "Could not read this page's structure.", { role: "alert" }));
@@ -184,14 +198,18 @@ async function boot(): Promise<void> {
     target,
     server: __TERVON_ORIGIN__,
     client: new TervonClient(__TERVON_ORIGIN__),
+    currentUrl: async (tabId) => (await chrome.tabs.get(tabId)).url ?? "",
     collect: async (tabId, url) => {
+      // Checked again here and inside the page script, so a navigation in between gives nothing.
+      const href = (await chrome.tabs.get(tabId)).url ?? "";
+      if (sanitizeUrl(href) !== url) throw new Error("tab changed");
       const [res] = await chrome.scripting.executeScript({
         target: { tabId },
-        func: collectPageFeatures,
-        args: [null, url],
+        func: collectPageStructure,
+        args: [null, url, href],
       });
       if (!res?.result) throw new Error("no result");
-      return res.result as PageFeatures;
+      return toPageFeatures(res.result);
     },
   });
 }

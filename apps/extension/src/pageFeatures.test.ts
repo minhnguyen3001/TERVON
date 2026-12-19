@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { collectPageFeatures, type PageFeatures } from "./pageFeatures";
+import { collectPageFeatures, collectPageStructure, type PageFeatures } from "./pageFeatures";
 
 const FIELD_TYPES = ["text", "password", "email", "tel", "hidden", "search", "number", "other"];
 
@@ -90,10 +90,33 @@ test("page features cap forms and fields at 20 and see no hidden frame on a plai
   expect(f.has_hidden_frame).toBe(false);
 });
 
-test("collectPageFeatures is self-contained, so chrome.scripting can inject it alone", () => {
+test("collectPageStructure is self-contained, so chrome.scripting can inject it alone", () => {
   // executeScript serialises the function's source: it must not reach anything outside itself.
-  const copy = new Function(`return (${collectPageFeatures.toString()})`)() as typeof collectPageFeatures;
-  expect(copy(load(PAGE), "https://bank.example.test/login")).toEqual(
-    collectPageFeatures(load(PAGE), "https://bank.example.test/login"),
-  );
+  const copy = new Function(`return (${collectPageStructure.toString()})`)() as typeof collectPageStructure;
+  const url = "https://bank.example.test/login";
+  expect(copy(load(PAGE), url)).toEqual(collectPageStructure(load(PAGE), url));
+});
+
+test("collectPageStructure gives nothing when the page is no longer the previewed one", () => {
+  // null: the injected call reads the live document, whose address is checked first.
+  expect(collectPageStructure(null, location.href, "https://other.test/")).toBeNull();
+  expect(collectPageStructure(null, location.href, location.href)).not.toBeNull();
+});
+
+test("registered domains come from the Public Suffix List", () => {
+  const html = `<form action="https://www.web.de/login"><input type="password"></form>
+    <form action="https://b.github.io/x"><input type="password"></form>
+    ${'<a href="https://b.github.io/">b</a>'.repeat(3)}<a href="https://login.web.de/">w</a>`;
+  const f = collectPageFeatures(load(html), "https://login.web.de/");
+  expect(f.forms.map((x) => x.action_same_registered_domain)).toEqual([true, false]);
+  expect([f.link_count, f.external_link_count]).toEqual([4, 3]);
+  const g = collectPageFeatures(load(html), "https://a.github.io/");
+  expect(g.forms.map((x) => x.action_same_registered_domain)).toEqual([false, false]);
+});
+
+test("inputs tied to a form by form= count, wherever they sit", () => {
+  const html = `<form id="f" action="/x"><input type="email"></form><div><input form="f" type="password"></div>`;
+  const f = collectPageFeatures(load(html), "https://a.test/");
+  expect(f.forms[0].has_password_field).toBe(true);
+  expect(f.forms[0].field_types).toEqual(["email", "password"]);
 });

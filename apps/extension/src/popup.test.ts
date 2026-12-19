@@ -38,7 +38,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 test("test_preview_shows_exact_payload", async () => {
   const client = fakeClient();
   const collect = vi.fn(async () => FEATURES);
-  startPopup(root, { target: { url: RAW, tabId: 7 }, server: SERVER, client, collect, pollMs: 0 });
+  startPopup(root, { target: { url: RAW, tabId: 7 }, server: SERVER, client, collect, currentUrl: async () => RAW, pollMs: 0 });
 
   // Nothing is sent until a button is pressed.
   expect(client.analyzeUrl).not.toHaveBeenCalled();
@@ -67,20 +67,43 @@ test("test_preview_shows_exact_payload", async () => {
 test("Send address sends only the sanitised address", async () => {
   const client = fakeClient();
   const collect = vi.fn();
-  startPopup(root, { target: { url: RAW, tabId: 7 }, server: SERVER, client, collect, pollMs: 0 });
+  startPopup(root, { target: { url: RAW, tabId: 7 }, server: SERVER, client, collect, currentUrl: async () => RAW, pollMs: 0 });
   button("Send address").click();
   await tick();
   expect(client.analyzeUrl).toHaveBeenCalledWith(SENT);
   expect(collect).not.toHaveBeenCalled();
 });
 
+test("the page changed after the preview: nothing is read or sent", async () => {
+  const client = fakeClient();
+  const collect = vi.fn(async () => FEATURES);
+  const currentUrl = vi.fn(async () => "https://example.test/elsewhere");
+  startPopup(root, { target: { url: RAW, tabId: 7 }, server: SERVER, client, collect, currentUrl, pollMs: 0 });
+  button("Also send the page's form and link structure").click();
+  await tick();
+  expect(currentUrl).toHaveBeenCalledWith(7);
+  expect(collect).not.toHaveBeenCalled();
+  expect(root.querySelector("[role=alert]")!.textContent).toBe(
+    "This tab now shows a different page. Close this window and try again.",
+  );
+  expect(root.querySelector("button")).toBeNull();
+});
+
+test("an address over 2048 characters is shown but cannot be sent", () => {
+  const long = `https://example.test/${"a/".repeat(1100)}`;
+  startPopup(root, { target: { url: long, tabId: 7 }, server: SERVER, client: fakeClient(), collect: vi.fn(), currentUrl: async () => long, pollMs: 0 });
+  expect(root.querySelector("[data-testid=address]")!.textContent).toBe(long);
+  expect(root.textContent).toContain("This address is longer than 2048 characters, the most TERVON accepts, so it cannot be sent.");
+  expect(root.querySelector("button")).toBeNull();
+});
+
 test("a link from the context menu has no page structure to send", () => {
-  startPopup(root, { target: { url: RAW }, server: SERVER, client: fakeClient(), collect: vi.fn(), pollMs: 0 });
+  startPopup(root, { target: { url: RAW }, server: SERVER, client: fakeClient(), collect: vi.fn(), currentUrl: async () => RAW, pollMs: 0 });
   expect(root.textContent).not.toContain("Also send");
 });
 
 test("a non-web page offers nothing to send", () => {
-  startPopup(root, { target: { url: "chrome://settings" }, server: SERVER, client: fakeClient(), collect: vi.fn(), pollMs: 0 });
+  startPopup(root, { target: { url: "chrome://settings" }, server: SERVER, client: fakeClient(), collect: vi.fn(), currentUrl: async () => RAW, pollMs: 0 });
   expect(root.querySelector("button")).toBeNull();
   expect(root.textContent).toContain("TERVON can only check web pages");
 });
@@ -91,7 +114,7 @@ test("starts a demo session when the server asks for one, then retries once", as
     .mockRejectedValueOnce(new ClientError(401, "x"))
     .mockResolvedValueOnce("id-1");
   const client = fakeClient({ analyzeUrl });
-  startPopup(root, { target: { url: RAW }, server: SERVER, client, collect: vi.fn(), pollMs: 0 });
+  startPopup(root, { target: { url: RAW }, server: SERVER, client, collect: vi.fn(), currentUrl: async () => RAW, pollMs: 0 });
   button("Send address").click();
   await vi.waitFor(() => expect(analyzeUrl).toHaveBeenCalledTimes(2));
   expect(client.startSession).toHaveBeenCalledTimes(1);
@@ -99,7 +122,7 @@ test("starts a demo session when the server asks for one, then retries once", as
 
 test("an error shows the client's fixed message", async () => {
   const client = fakeClient({ analyzeUrl: vi.fn().mockRejectedValue(new ClientError(400, "The check could not be sent. Please try again.")) });
-  startPopup(root, { target: { url: RAW }, server: SERVER, client, collect: vi.fn(), pollMs: 0 });
+  startPopup(root, { target: { url: RAW }, server: SERVER, client, collect: vi.fn(), currentUrl: async () => RAW, pollMs: 0 });
   button("Send address").click();
   await vi.waitFor(() => expect(root.querySelector("[role=alert]")?.textContent).toBe("The check could not be sent. Please try again."));
 });
@@ -116,7 +139,7 @@ test("result uses the website's wording through text nodes only", async () => {
       did_not_check: ["Whether the site is real", hostile],
       findings: [{ category: "Lookalike", plain: "The address imitates a brand.", evidence: hostile }],
     });
-  startPopup(root, { target: { url: RAW }, server: SERVER, client: fakeClient({ getResult }), collect: vi.fn(), pollMs: 0 });
+  startPopup(root, { target: { url: RAW }, server: SERVER, client: fakeClient({ getResult }), collect: vi.fn(), currentUrl: async () => RAW, pollMs: 0 });
   button("Send address").click();
   await vi.waitFor(() => expect(root.textContent).toContain("This looks dangerous"));
 
@@ -133,7 +156,7 @@ test("result uses the website's wording through text nodes only", async () => {
 
 test("no rule matched never says safe, and the titles are the website's", async () => {
   const getResult = vi.fn().mockResolvedValue({ status: "succeeded", verdict: "no_rule_matched", verdict_summary: null, did_not_check: [], findings: [] });
-  startPopup(root, { target: { url: RAW }, server: SERVER, client: fakeClient({ getResult }), collect: vi.fn(), pollMs: 0 });
+  startPopup(root, { target: { url: RAW }, server: SERVER, client: fakeClient({ getResult }), collect: vi.fn(), currentUrl: async () => RAW, pollMs: 0 });
   button("Send address").click();
   await vi.waitFor(() => expect(root.textContent).toContain("No rule matched"));
   expect(root.textContent).not.toMatch(/\bsafe\b/i);
