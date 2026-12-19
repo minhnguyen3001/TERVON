@@ -22,9 +22,9 @@ describe("About page", () => {
     const registered = [...registry.matchAll(/(\w+)Engine\(\)/g)].length;
     expect(ENGINES_TODAY.length).toBe(registered);
     for (const { name } of ENGINES_TODAY) {
-      expect(engines(name === "phishing" ? "phishing/__init__.py" : `${name}.py`)).toContain(`name = "${name}"`);
+      expect(engines(name === "phishing" || name === "codebase" ? `${name}/__init__.py` : `${name}.py`)).toContain(`name = "${name}"`);
     }
-    expect(within(today).queryByText(/codebase|network|correlation/i)).toBeNull();
+    expect(within(today).queryByText(/network|correlation/i)).toBeNull();
   });
 
   it("states limits, the private-material warning and the data statement", () => {
