@@ -1,0 +1,72 @@
+"""Test-only engines that run the tree-sitter parsers inside the isolated child. The child imports
+this module by name (`tests.engines.codebase.parser_engines`), so it must not import pytest or
+the database layer."""
+
+import json
+import resource
+import sys
+import time
+
+from tervon.engines import registry
+from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severity
+from tervon.engines.codebase.parsers import LANGUAGES, parse
+from tervon.intake.types import InputType
+from tests.engines.codebase.sources import HELLO, NESTED
+
+
+def _peak_rss_bytes() -> int:
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak if sys.platform == "darwin" else peak * 1024  # Linux reports KiB
+
+
+def _result(evidence: str) -> EngineResult:
+    finding = FindingData(
+        category="test", severity=Severity.INFO, evidence=evidence, explanation="x", remediation="r"
+    )
+    return EngineResult(findings=(finding,), indicators=())
+
+
+class _Base:
+    version = "1.0"
+    input_types = frozenset(InputType)
+    name = ""
+
+
+class ParseAll(_Base):
+    """Parses a hello world and the deeply nested inputs in every language; reports root types."""
+
+    name = "t_parse_all"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        out = {}
+        for language in LANGUAGES:
+            hello = parse(language, HELLO[language]).root_node
+            nested = [parse(language, src).root_node.end_byte for src in NESTED]
+            out[language] = [hello.type, hello.has_error, nested]
+        return _result(json.dumps(out))
+
+
+class ParseBig(_Base):
+    """Parses the input as JavaScript; reports seconds and peak RSS of this child."""
+
+    name = "t_parse_big"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        parse("javascript", b"1;")  # load the grammar first, so only the big parse is timed
+        before = _peak_rss_bytes()
+        t0 = time.perf_counter()
+        tree = parse("javascript", item.data)
+        seconds = time.perf_counter() - t0
+        stats = {
+            "seconds": seconds,
+            "rss_before": before,
+            "rss_peak": _peak_rss_bytes(),
+            "root": tree.root_node.type,
+            "end_byte": tree.root_node.end_byte,
+        }
+        return _result(json.dumps(stats))
+
+
+for _engine in (ParseAll(), ParseBig()):
+    if not registry.is_registered(_engine.name):
+        registry.register(_engine)
