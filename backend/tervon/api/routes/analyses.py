@@ -36,7 +36,7 @@ from tervon.intake.detect import detect_input_type, looks_like_zip
 from tervon.intake.types import InputType
 from tervon.limits import SEVERITIES
 from tervon.services.audit import audit
-from tervon.verdict import NO_RULE_MATCHED, did_not_check, verdict
+from tervon.verdict import NO_RULE_MATCHED, SKIP_RULES, did_not_check, verdict
 from tervon.workers.queue import enqueue
 
 router = APIRouter(prefix="/analyses", tags=["analyses"])
@@ -342,7 +342,7 @@ def get_analysis(analysis_id: UUID, principal: CurrentPrincipal, db: DbSession) 
         .limit(_MAX_ITEMS + 1)
     ).all()
     done = analysis.status == "succeeded"
-    result, summary = None, None
+    result, summary, skipped = None, None, False
     if done:
         # Over every finding, not just the capped list above.
         pairs = db.execute(
@@ -363,11 +363,19 @@ def get_analysis(analysis_id: UUID, principal: CurrentPrincipal, db: DbSession) 
         )
         # The clean result always carries the required sentence, never a finding's text.
         summary = NO_RULE_MATCHED if result == "no_rule_matched" else top_plain
+        skipped = (
+            db.scalar(
+                scoped(select(Finding.id), Finding, principal.org_id)
+                .where(Finding.analysis_id == analysis_id, Finding.rule_id.in_(SKIP_RULES))
+                .limit(1)
+            )
+            is not None
+        )
     return AnalysisOut(
         **AnalysisSummary.model_validate(analysis).model_dump(),
         verdict=result,
         verdict_summary=summary,
-        did_not_check=list(did_not_check(analysis.input_type)) if done else [],
+        did_not_check=list(did_not_check(analysis.input_type, skipped)) if done else [],
         findings=[FindingOut.model_validate(f) for f in findings[:_MAX_ITEMS]],
         indicators=[IndicatorOut.model_validate(i) for i in indicators[:_MAX_ITEMS]],
         findings_truncated=len(findings) > _MAX_ITEMS,

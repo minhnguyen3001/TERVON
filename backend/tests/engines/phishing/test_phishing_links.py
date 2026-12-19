@@ -322,3 +322,27 @@ def test_engine_imports_no_database_layer() -> None:
 def test_engine_runs_through_run_isolated() -> None:
     result = run_isolated("phishing", _item(POSITIVE["url.userinfo"]), 20, 512_000_000, "strict")
     assert "url.userinfo" in [f.rule_id for f in result.findings]
+
+
+def test_long_url_input_gets_the_same_rule_hits_as_a_short_one() -> None:
+    # Extraction drops tokens over 2048 characters; padding a query must not hide the URL.
+    base = "http://paypal.com.login-check.test/verify?x="
+    short = set(_rules_of(_item(base + "a" * 100, InputType.URL)))
+    assert {"url.brand_in_subdomain", "url.credential_over_http"} <= short
+    assert set(_rules_of(_item(base + "a" * 2100, InputType.URL))) == short
+    (f, *_) = PhishingEngine().analyze(_item(base + "a" * 2100, InputType.URL)).findings
+    assert len(f.evidence) == 2048
+
+
+def _rules_of(item: AnalysisInput) -> list[str]:
+    return [f.rule_id or "" for f in PhishingEngine().analyze(item).findings]
+
+
+def test_remediation_never_says_safe() -> None:
+    from tervon.engines.phishing.rules import REMEDIATION
+
+    assert "safe" not in REMEDIATION.lower()
+
+
+def test_engine_truncated_text_says_most_serious() -> None:
+    assert "200 most serious" in RULES["engine.truncated"].plain

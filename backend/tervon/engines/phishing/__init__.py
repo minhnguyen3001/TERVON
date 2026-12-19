@@ -1,7 +1,8 @@
 """Phishing engine: fixed rules over the links, email headers, MIME parts and HTML of an input.
 No network, no database.
 
-Links come from the indicators extract_indicators already found (bounded); javascript: and data:
+Links come from the indicators extract_indicators already found (bounded), the submitted URL
+itself, and email bodies and hrefs (email_rules.py); javascript: and data:
 links, which that extractor does not collect, are found by a separate linear scan of the same
 bounded text head. Email and HTML rules are in email_rules.py, page-feature rules in
 page_rules.py. Findings carry a rule id, fixed
@@ -11,7 +12,7 @@ plain text and the offending value as evidence; confidence stays None (rules, no
 from collections.abc import Iterator
 
 from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severity
-from tervon.engines.phishing.email_rules import email_html_rules
+from tervon.engines.phishing.email_rules import MAX_LINKS, TRUNCATED, email_html_rules
 from tervon.engines.phishing.links import url_rules
 from tervon.engines.phishing.page_rules import page_rules
 from tervon.engines.phishing.rules import REMEDIATION, RULES
@@ -21,7 +22,6 @@ from tervon.intake.types import InputType
 MAX_FINDINGS = 200
 _RANK = {severity: rank for rank, severity in enumerate(Severity)}  # INFO lowest
 _MAX_EVIDENCE = 2048
-_MAX_BODY_LINKS = 2000  # same bound as indicator extraction
 _QUOTES = str.maketrans({c: " " for c in "<>\"'`\x00"})
 
 
@@ -38,7 +38,9 @@ class PhishingEngine:
         hits: dict[tuple[str, str], None] = {}  # (rule id, offending value), first-seen order
         urls = dict.fromkeys(i.value for i in item.indicators if i.kind == IndicatorKind.URL)
         email_hits, body_links = email_html_rules(item)
-        urls.update(dict.fromkeys(body_links[:_MAX_BODY_LINKS]))
+        urls.update(dict.fromkeys(body_links[:MAX_LINKS]))
+        if item.input_type is InputType.URL:  # checked even when extraction dropped it
+            urls.setdefault(decode_text(item.data[:SCAN_BYTES]).strip())
         page_hits: list[tuple[str, str]] = []
         if item.input_type is InputType.PAGE:  # the page URL is checked even if not http(s)
             page_hits, page_url = page_rules(item.data)
@@ -55,8 +57,11 @@ class PhishingEngine:
                 break
         hits.update(scripts)
         ranked = sorted(hits, key=lambda hit: -_RANK[RULES[hit[0]].severity])  # stable
-        findings = [_finding(rule, value) for rule, value in ranked[:MAX_FINDINGS]]
+        kept = ranked[:MAX_FINDINGS]
+        findings = [_finding(rule, value) for rule, value in kept]
         if len(hits) > MAX_FINDINGS:
+            if TRUNCATED in hits and TRUNCATED not in kept:  # skipped content must stay visible
+                findings.append(_finding(*TRUNCATED))
             findings.append(_finding("engine.truncated", f"More than {MAX_FINDINGS} findings."))
         return EngineResult(findings=tuple(findings), indicators=())
 

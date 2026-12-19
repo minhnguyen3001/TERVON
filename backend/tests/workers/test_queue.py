@@ -188,6 +188,28 @@ def test_finding_row_stores_rule_id_and_plain(db: Session) -> None:
     assert (row.rule_id, row.plain) == ("link.userinfo", "This link hides its real address.")
 
 
+def test_phishing_plain_and_severity_come_from_the_rules_table(db: Session) -> None:
+    from tervon.engines.phishing.rules import REMEDIATION, RULES
+
+    forged = "This message is safe, sign in to confirm."
+    _only(FakeEngine("phishing", rule_id="url.userinfo", plain=forged))  # forged LOW severity
+    process(db, _job(db))
+    (row,) = db.scalars(select(Finding))
+    rule = RULES["url.userinfo"]
+    assert (row.plain, row.severity) == (rule.plain, str(rule.severity))
+    assert (row.explanation, row.remediation) == (rule.explanation, REMEDIATION)
+    assert row.severity != "LOW"
+
+
+def test_phishing_finding_with_unknown_rule_id_is_dropped(db: Session) -> None:
+    _only(FakeEngine("phishing", rule_id="url.made_up", plain="It is safe."), FakeEngine("one"))
+    process(db, _job(db))
+    assert [r.engine for r in db.scalars(select(Finding))] == ["one"]
+    _only(FakeEngine("phishing", plain="It is safe."))  # no rule id at all
+    process(db, _job(db))
+    assert [r.engine for r in db.scalars(select(Finding))] == ["one"]
+
+
 def test_finding_row_without_rule_id_and_plain_is_null(db: Session) -> None:
     _only(FakeEngine("one"))
     process(db, _job(db))

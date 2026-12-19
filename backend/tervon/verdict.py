@@ -18,6 +18,8 @@ _DID_NOT_CHECK = (
     "The contents of attachments and documents",
     "Anything inside code repositories",
 )
+SKIPPED = "Parts of this input that were past a size or nesting limit"
+SKIP_RULES = ("email.truncated", "engine.truncated")
 _NOT_ANALYSED = "Phishing in this input type is not analysed yet"
 _NOT_ANALYSED_TYPES = (InputType.REPOSITORY, InputType.NETWORK_CAPTURE)
 
@@ -32,7 +34,9 @@ def verdict(findings: Sequence[tuple[str, str]]) -> Verdict:
     return "no_rule_matched"
 
 
-def did_not_check(input_type: str) -> tuple[str, ...]:
-    if input_type in _NOT_ANALYSED_TYPES:
-        return (*_DID_NOT_CHECK, _NOT_ANALYSED)
-    return _DID_NOT_CHECK
+def did_not_check(input_type: str, skipped: bool = False) -> tuple[str, ...]:
+    """`skipped`: a finding says part of the input was past a limit (SKIP_RULES)."""
+    lines = (
+        (*_DID_NOT_CHECK, _NOT_ANALYSED) if input_type in _NOT_ANALYSED_TYPES else _DID_NOT_CHECK
+    )
+    return (*lines, SKIPPED) if skipped else lines

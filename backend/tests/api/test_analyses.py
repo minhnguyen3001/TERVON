@@ -950,7 +950,12 @@ def test_slot_response_releases_even_if_body_never_starts(fail_on_start: bool) -
 
 
 def add_finding(
-    db: Session, analysis_id: UUID, engine: str, severity: str, plain: str | None
+    db: Session,
+    analysis_id: UUID,
+    engine: str,
+    severity: str,
+    plain: str | None,
+    rule_id: str | None = None,
 ) -> None:
     analysis = db.get(Analysis, analysis_id)
     assert analysis is not None
@@ -966,6 +971,7 @@ def add_finding(
             engine=engine,
             engine_version="1",
             plain=plain,
+            rule_id=rule_id,
         )
     )
     db.commit()
@@ -1040,3 +1046,16 @@ def test_summary_is_null_when_a_verdict_has_no_phishing_plain(
     add_finding(db, analysis_id, "phishing", "MEDIUM", None)
     body = owner.get(f"{URL}/{analysis_id}").json()
     assert body["verdict_summary"] is None
+
+
+@pytest.mark.parametrize("rule_id", ["email.truncated", "engine.truncated"])
+def test_did_not_check_says_parts_were_skipped(
+    owner: TestClient, db: Session, rule_id: str
+) -> None:
+    line = "Parts of this input that were past a size or nesting limit"
+    analysis_id = UUID(owner.post(URL, json={"text": "x"}).json()["id"])
+    db.execute(update(Analysis).where(Analysis.id == analysis_id).values(status="succeeded"))
+    db.commit()
+    assert line not in owner.get(f"{URL}/{analysis_id}").json()["did_not_check"]
+    add_finding(db, analysis_id, "phishing", "INFO", "x", rule_id)
+    assert line in owner.get(f"{URL}/{analysis_id}").json()["did_not_check"]

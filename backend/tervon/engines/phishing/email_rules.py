@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from tervon.engines.base import AnalysisInput
 from tervon.engines.phishing.links import BRAND_LABELS
 from tervon.intake.domains import registered_domain, to_ascii
-from tervon.intake.indicators import decode_text
+from tervon.intake.indicators import IndicatorKind, decode_text, extract_indicators
 from tervon.intake.types import InputType
 
 if TYPE_CHECKING:  # email.message imports socket; see _email
@@ -33,6 +33,8 @@ MAX_BOUNDARIES = 2 * MAX_DEPTH
 # Measured: about 6.4 s per 1e8 (lines x boundaries); this keeps parsing near 1.5 s.
 MAX_LINE_WORK = 20_000_000
 _MAX_ANCHOR_TEXT = 2048
+MAX_LINKS = 2000  # body links; the engine checks at most this many
+_NO_URL_WS = str.maketrans("", "", "\t\n\r")  # browsers drop these from URLs
 
 Hit = tuple[str, str]
 TRUNCATED: Hit = ("email.truncated", "Some content was past a size or nesting limit.")
@@ -64,7 +66,8 @@ _RAW_END = {
 
 def email_html_rules(item: AnalysisInput) -> tuple[list[Hit], list[str]]:
     """Hits for an email or an HTML file, and the http(s) links found in decoded email bodies
-    (base64 or quoted-printable bodies hide them from indicator extraction). Never raises."""
+    (base64 or quoted-printable bodies hide them from indicator extraction) and in hrefs
+    (extraction drops long ones and ones with control characters). Never raises."""
     hits: list[Hit] = []
     links: list[str] = []
     if item.input_type is InputType.EMAIL:
@@ -72,7 +75,7 @@ def email_html_rules(item: AnalysisInput) -> tuple[list[Hit], list[str]]:
     elif item.input_type in (InputType.FILE, InputType.DOCUMENT) and _is_html(item):
         if len(item.data) > MAX_TEXT:
             hits.append(TRUNCATED)
-        _scan_html(decode_text(item.data[:MAX_TEXT]), hits, [], None)
+        _scan_html(decode_text(item.data[:MAX_TEXT]), hits, links, None)
     return hits, links
 
 
@@ -201,6 +204,9 @@ def _walk(msg: "Message", hits: list[Hit], links: list[str], words: list[str]) -
                 _scan_html(text, hits, links, words)
             else:
                 words.append(text)
+                if len(links) < MAX_LINKS:  # bounded: extraction keeps at most 2000 per call
+                    found = extract_indicators(InputType.FILE, None, text.encode())
+                    links.extend(i.value for i in found if i.kind == IndicatorKind.URL)
 
 
 def _payload_text(part: "Message", hits: list[Hit], budget: int) -> tuple[str, int]:
@@ -284,8 +290,13 @@ def _scan_html(text: str, hits: list[Hit], links: list[str], words: list[str] | 
             anchor = None
             if not closing:
                 anchor, anchor_len, href = [], 0, attrs.get("href", "").strip()
-                if href.lower().startswith(("http://", "https://")):
+                low = href.translate(_NO_URL_WS).lower()
+                if low.startswith(("http://", "https://")):
                     links.append(href)
+                elif low.startswith("javascript:") or (
+                    low.startswith("data:") and "/" in low[5:].split(",")[0].split(";")[0]
+                ):
+                    hits.append(("url.script_scheme", href.translate(_NO_URL_WS)))
         elif closing:
             continue
         elif name == "form" and words is not None:

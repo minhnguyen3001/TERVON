@@ -264,3 +264,9 @@ def test_many_urls_in_one_token_is_bounded() -> None:
     found = extract_indicators(InputType.FILE, None, data)
     assert time.monotonic() - start < 3.0
     assert found[0].kind is K.SHA256
+
+
+def test_many_urls_capped_at_2000() -> None:
+    found = _extract(" ".join(f"https://u{n}.test/p" for n in range(3000)))
+    assert len(found) == 2001  # SHA256 + 2000 (each URL also yields its domain)
+    assert _of(K.URL, found)[-1] == "https://u999.test/p"

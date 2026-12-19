@@ -246,7 +246,7 @@ def analyze_samples(s: Smoke) -> str:
     check(progress >= 1, "no progress event arrived over SSE")
     check(end.get("status") == "succeeded", f"SSE end status {end.get('status')}")
     findings = 0
-    for analysis_id in ids:
+    for sample, analysis_id in zip(samples, ids, strict=True):
         while True:
             a = s.json_call("GET", f"/api/v1/analyses/{analysis_id}")
             if a["status"] in ("succeeded", "failed", "expired"):
@@ -260,6 +260,12 @@ def analyze_samples(s: Smoke) -> str:
             "indicator_inventory" in engines and engines <= {"indicator_inventory", "phishing"},
             f"unexpected engines {sorted(engines)}",
         )
+        # The phishing engine must really run: every email or URL sample but the clean one has
+        # a phishing finding, and the clean one gets the "no rule matched" verdict.
+        if sample["id"] == "clean-email":
+            check(a["verdict"] == "no_rule_matched", f"clean-email verdict {a['verdict']}")
+        elif a["input_type"] in ("email", "url"):
+            check("phishing" in engines, f"no phishing finding for sample {sample['id']}")
         findings += len(a["findings"])
     took = time.monotonic() - started
     return (

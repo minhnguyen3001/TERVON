@@ -174,7 +174,7 @@ RULES: dict[str, Rule] = {
     ),
     "engine.truncated": Rule(
         Severity.INFO,
-        "More warning signs were found than can be listed; only the first 200 are shown.",
+        "More warning signs were found than can be listed; the 200 most serious are shown.",
         "The phishing engine stops listing findings at 200 per analysis.",
     ),
 }

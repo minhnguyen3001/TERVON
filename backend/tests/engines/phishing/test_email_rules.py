@@ -410,3 +410,40 @@ def test_new_rules_never_say_safe() -> None:
     for rule_id in EMAIL_RULES | {"email.truncated"}:
         rule = RULES[rule_id]
         assert "safe" not in (rule.plain + rule.explanation).lower(), rule_id
+
+
+def test_html_file_long_href_is_link_checked() -> None:
+    page = f"<html><a href='http://paypal.com.evil.test/?q={'a' * 2100}'>x</a></html>".encode()
+    assert "url.brand_in_subdomain" in _rules(page, FILE, "x.html")
+
+
+def test_html_file_href_with_control_char_is_link_checked() -> None:
+    page = b"<html><a href='http://paypal.com.evil.test/a\x01b'>x</a></html>"
+    assert "url.brand_in_subdomain" in _rules(page, FILE, "x.html")
+
+
+def test_links_in_base64_text_plain_body_are_checked() -> None:
+    body = base64.b64encode(b"Log in: http://paypal.com.account-check.test/login\n").decode()
+    data = _eml("Content-Transfer-Encoding: base64\n", body=body, ctype="text/plain")
+    assert "url.brand_in_subdomain" in _rules(data)
+
+
+def test_links_in_quoted_printable_text_plain_body_are_checked() -> None:
+    body = "Log in: http://paypal.com.acc=\nount-check.test/login\n"  # soft line break
+    data = _eml("Content-Transfer-Encoding: quoted-printable\n", body=body, ctype="text/plain")
+    assert "url.brand_in_subdomain" in _rules(data)
+
+
+def test_email_truncated_survives_the_finding_cap() -> None:
+    headers = "".join(f"X-B{i}: boundary\n" for i in range(21))  # body skipped: headers only
+    body = " ".join(f"https://h{i}.test:8443/" for i in range(201))  # 201 x url.odd_port
+    rules = _rules(_eml(headers, body=body))
+    assert rules[-2:] == ["email.truncated", "engine.truncated"]
+
+
+@pytest.mark.parametrize("href", ["java\tscript:steal()", "java\nscript:x()", "jav&#13;ascript:x()",
+                                  "da\tta:text/html,<b>x</b>"])  # fmt: skip
+def test_script_scheme_with_embedded_whitespace(href: str) -> None:
+    page = f'<html><a href="{href}">x</a></html>'.encode()
+    assert "url.script_scheme" in _rules(page, FILE, "x.html")
+    assert "url.script_scheme" in _rules(_html_mail(f'<a href="{href}">x</a>'))

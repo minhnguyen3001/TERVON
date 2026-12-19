@@ -52,3 +52,10 @@ def test_only_the_negated_sentence_may_contain_safe() -> None:
     assert "safe" not in NO_RULE_MATCHED.replace("cannot prove something is safe", "").lower()
     for t in InputType:
         assert not any("safe" in line.lower() for line in did_not_check(t.value))
+
+
+def test_did_not_check_mentions_skipped_parts_only_when_flagged() -> None:
+    line = "Parts of this input that were past a size or nesting limit"
+    assert line not in did_not_check("email")
+    assert did_not_check("email", skipped=True)[-1] == line
+    assert "safe" not in line.lower()

@@ -7,6 +7,7 @@ and exception type names.
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from uuid import UUID
 
 from sqlalchemy import delete, func, select
@@ -15,7 +16,8 @@ from sqlalchemy.orm import Session
 from tervon.core.config import get_settings
 from tervon.db.models import Analysis, AnalysisEvent, AnalysisPayload, Finding
 from tervon.db.models import Indicator as IndicatorRow
-from tervon.engines.base import AnalysisInput, Engine, EngineResult
+from tervon.engines.base import AnalysisInput, Engine, EngineResult, FindingData
+from tervon.engines.phishing.rules import REMEDIATION, RULES
 from tervon.engines.registry import engines_for
 from tervon.intake.indicators import Indicator, extract_indicators
 from tervon.intake.types import InputType
@@ -72,6 +74,25 @@ class _NoLongerRunning(Exception):
 
 def _cut(value: str | None, limit: int) -> str | None:
     return None if value is None else value[:limit]
+
+
+def _trusted(engine_name: str, f: FindingData) -> FindingData | None:
+    """The isolated child only picks which phishing rule fired and the evidence; severity and
+    wording come from the rules table here, and an unknown rule id is dropped."""
+    if engine_name != "phishing":
+        return f
+    rule = RULES.get(f.rule_id or "")
+    if rule is None:
+        return None
+    return replace(
+        f,
+        category="phishing",
+        severity=rule.severity,
+        explanation=rule.explanation,
+        remediation=REMEDIATION,
+        plain=rule.plain,
+        confidence=None,
+    )
 
 
 def _delete_payload(session: Session, analysis_id: UUID) -> None:
@@ -168,7 +189,8 @@ def process(session: Session, analysis_id: UUID, runner: Runner = run_configured
                 engine_version=engine.version[: LIMITS["engine_version"]],
             )
             for engine, result in results
-            for f in result.findings
+            for f in (_trusted(engine.name, raw) for raw in result.findings)
+            if f is not None
         )
         session.add_all(
             IndicatorRow(
