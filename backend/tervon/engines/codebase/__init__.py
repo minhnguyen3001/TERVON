@@ -11,9 +11,9 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 
 from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severity
-from tervon.engines.codebase.budget import Budget
+from tervon.engines.codebase.budget import Budget, SkipReason
 from tervon.engines.codebase.files import FileKind, classify
-from tervon.engines.codebase.parsers import parse
+from tervon.engines.codebase.parsers import parse_bounded
 from tervon.intake.archives import UnsafeArchive, UploadTooLarge, read_zip_safely
 from tervon.intake.types import InputType
 
@@ -21,7 +21,9 @@ MAX_ARCHIVE_FILES = 1000  # = Settings.max_archive_files default
 MAX_ARCHIVE_BYTES = 50_000_000  # = Settings.max_archive_uncompressed_bytes default
 DEADLINE_S = 20.0  # the child is killed at 30 s (Settings.analysis_timeout_seconds)
 _BINARY_SNIFF = 8192
-_ANALYSABLE = {k for k in FileKind if k.language} | {FileKind.MANIFEST}
+FILE_SECONDS = 3.0  # one file's parse; a file past it is skipped as parse_limit
+_SOURCE = {k for k in FileKind if k.language}  # manifests are inventoried only (Task 10 parses)
+_SKIPPED_KINDS = {FileKind.VENDOR: SkipReason.VENDOR, FileKind.MINIFIED: SkipReason.MINIFIED}
 _RANK = {severity: rank for rank, severity in enumerate(Severity)}  # INFO lowest
 _REMEDIATION = "No action needed; this is a summary of what TERVON read."
 
@@ -58,19 +60,24 @@ class CodebaseEngine:
         for path in sorted(files):
             data = files.pop(path)  # free each member once read
             kind = classify(path, len(data))
-            if kind in _ANALYSABLE and b"\x00" in data[:_BINARY_SNIFF]:
+            if (kind in _SOURCE or kind is FileKind.MANIFEST) and b"\x00" in data[:_BINARY_SNIFF]:
                 kind = FileKind.BINARY
             counts[kind] += 1
-            if kind not in _ANALYSABLE:
+            if kind in _SKIPPED_KINDS:
+                budget.skip(_SKIPPED_KINDS[kind])
+            if kind.language is None:
                 continue
             if budget.expired():
-                budget.skip("deadline")
+                budget.skip(SkipReason.DEADLINE)
             elif len(data) > budget.max_file_bytes:
-                budget.skip("file_too_large")
+                budget.skip(SkipReason.FILE_TOO_LARGE)
+            elif (tree := parse_bounded(kind.language, data, FILE_SECONDS, budget.expired)) is None:
+                budget.skip(SkipReason.DEADLINE if budget.expired() else SkipReason.PARSE_LIMIT)
             else:
                 analysed += 1
-                if kind.language and parse(kind.language, data).root_node.has_error:
-                    budget.skip("parse_error")  # an ERROR tree is never treated as clean
+                if tree.root_node.has_error:
+                    budget.skip(SkipReason.PARSE_ERROR)  # an ERROR tree is never treated as clean
+                del tree  # one tree at a time
         return EngineResult(findings=tuple(report([], budget, counts, analysed)), indicators=())
 
 
@@ -93,7 +100,7 @@ def report(
     the cap so the skip counts (including the cap itself) can never be cut."""
     ranked = sorted(hits, key=lambda f: -_RANK[f.severity])  # stable: first seen wins a tie
     if len(ranked) > budget.max_findings:
-        budget.skip("finding_cap", len(ranked) - budget.max_findings)
+        budget.skip(SkipReason.FINDING_CAP, len(ranked) - budget.max_findings)
     out = ranked[: budget.max_findings]
     inventory = ", ".join(f"{kind} {counts[kind]}" for kind in FileKind if counts.get(kind))
     out.append(
@@ -108,9 +115,9 @@ def report(
         out.append(
             _summary(
                 "code.nothing_analysed",
-                "No source or manifest file was analysed",
-                "The repository had no source file in a supported language and no dependency "
-                "manifest that TERVON could read within its limits.",
+                "No source file was analysed",
+                "The repository had no source file in a supported language that TERVON could "
+                "read within its limits.",
                 "Nothing in this repository was analysed, so TERVON can tell you nothing about it.",
             )
         )
@@ -120,10 +127,11 @@ def report(
             _summary(
                 "code.truncated",
                 f"Skipped: {skipped}",
-                "Some files were skipped or only partly read because of size, time or parse "
-                "limits, or findings past the limit were dropped. Counts are in the evidence.",
-                "TERVON did not fully check some files; they were past a size, time or parse "
-                "limit.",
+                "Some files were skipped or only partly read: vendored, minified, past a size, "
+                "time or parse limit, or findings past the limit were dropped. Counts are in "
+                "the evidence.",
+                "TERVON did not fully check some files: they were vendored, minified or past a "
+                "size, time or parse limit.",
             )
         )
     return out

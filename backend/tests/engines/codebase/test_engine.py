@@ -19,6 +19,7 @@ from tervon.workers.isolation import EngineCrashed, run_isolated
 from tests.engines.codebase.sources import HELLO
 
 MB = 1_000_000
+HELPERS = ("tests.engines.codebase.parser_engines",)
 MODE = "strict" if sys.platform == "linux" else "none"
 linux_only = pytest.mark.skipif(
     sys.platform != "linux", reason="strict isolation and RLIMIT_AS are only enforced on Linux"
@@ -60,7 +61,8 @@ def test_engine_reads_zip_and_reports_inventory() -> None:
     }
     findings = CodebaseEngine().analyze(_item(_zip(repo))).findings
     rules = _by_rule(findings)
-    assert set(rules) == {"code.inventory"}
+    assert set(rules) == {"code.inventory", "code.truncated"}
+    assert rules["code.truncated"].evidence == "Skipped: vendor 1"
     inv = rules["code.inventory"]
     assert inv.severity is Severity.INFO and inv.confidence is None and inv.file_path is None
     assert inv.evidence == (
@@ -72,11 +74,31 @@ def test_engine_reads_zip_and_reports_inventory() -> None:
 def test_nothing_analysable_says_so() -> None:
     repo = {"a.png": b"\x89PNG", "b/A.class": b"\xca\xfe\xba\xbe", "c.min.js": b"var a;"}
     rules = _by_rule(CodebaseEngine().analyze(_item(_zip(repo))).findings)
-    assert set(rules) == {"code.inventory", "code.nothing_analysed"}
+    assert set(rules) == {"code.inventory", "code.nothing_analysed", "code.truncated"}
+    assert rules["code.truncated"].evidence == "Skipped: minified 1"
     nothing = rules["code.nothing_analysed"]
     assert nothing.severity is Severity.INFO
     assert "no rule matched" not in (nothing.plain or "").lower()
     assert "safe" not in (nothing.plain or "").lower()
+
+
+def test_manifest_only_repository_is_not_analysed() -> None:
+    # Manifests are inventoried but not parsed yet (Task 10), so they never count as analysed.
+    rules = _by_rule(
+        CodebaseEngine().analyze(_item(_zip({"requirements.txt": b"a==1\n"}))).findings
+    )
+    assert set(rules) == {"code.inventory", "code.nothing_analysed"}
+    assert rules["code.inventory"].evidence == "manifest 1"
+
+
+def test_top_folder_is_stripped_only_when_it_is_the_only_one() -> None:
+    two_tops = {"build/gen.py": HELLO["python"], "src/app.py": HELLO["python"]}
+    rules = _by_rule(CodebaseEngine().analyze(_item(_zip(two_tops))).findings)
+    assert rules["code.inventory"].evidence == "source:python 1, vendor 1"
+    for single in ({"only.py": HELLO["python"]}, {"repo/only.py": HELLO["python"]}):
+        rules = _by_rule(CodebaseEngine().analyze(_item(_zip(single))).findings)
+        assert set(rules) == {"code.inventory"}
+        assert rules["code.inventory"].evidence == "source:python 1"
 
 
 def test_limits_and_skips_are_counted() -> None:
@@ -136,7 +158,55 @@ def test_crlf_bom_invalid_utf8_nul_files_do_not_crash() -> None:
     rules = _by_rule(CodebaseEngine().analyze(_item(_zip(repo))).findings)
     inventory = "source:python 1, source:javascript 1, binary 1, other 1"
     assert rules["code.inventory"].evidence == inventory
-    assert "code.nothing_analysed" not in rules
+    assert set(rules) == {"code.inventory"}  # no skips: BOM, CRLF and bad UTF-8 parse cleanly
+
+
+def _hostile(unit: bytes, size: int) -> bytes:
+    """Synthetic input that makes tree-sitter blow up in time or memory (measured: 1 MB of `a<`
+    is about 5 s and 2.8 GB in C++, 100 KB is about 27 s and 13 GB in Java)."""
+    return unit * (size // len(unit))
+
+
+HOSTILE = {
+    "x.cpp": _hostile(b"a<", MB - 1),
+    "x.ts": _hostile(b"a<", MB - 1),
+    "X.java": _hostile(b"a<", 100_000),
+    "y.ts": _hostile(b"a<b,", 100_000),
+    "z.py": _hostile(b"[,a", 100_000),
+    "w.js": _hostile(b"-;", 100_000),
+    "v.py": _hostile(b",-", 100_000),
+    # Found by a fuzz run: the cost depends on where the input ends (20,000 % 3 == 2 ends on
+    # `a[`), so the prefix samples must end like the real file.
+    "u.c": _hostile(b"a[<", 20_000),
+    "t.go": _hostile(b"a[,", 20_000),
+    "Y.java": _hostile(b"a<", 20_000) + b"a",  # ends on `a`: cheap samples if cut on `<`
+}
+
+
+def test_hostile_sources_are_skipped_and_counted_rest_analysed() -> None:
+    repo = {**HOSTILE, "ok.go": HELLO["go"]}
+    t0 = time.perf_counter()
+    rules = _by_rule(CodebaseEngine().analyze(_item(_zip(repo))).findings)
+    seconds = time.perf_counter() - t0
+    print(f"\n[measured] {sys.platform} in-process, {len(HOSTILE)} hostile files: {seconds:.2f} s")
+    assert rules["code.truncated"].evidence == f"Skipped: parse_limit {len(HOSTILE)}"
+    assert "code.nothing_analysed" not in rules  # ok.go was analysed
+    assert seconds < 10
+
+
+@linux_only
+def test_hostile_sources_in_strict_child() -> None:
+    repo = {**HOSTILE, "ok.go": HELLO["go"]}
+    result = run_isolated(
+        "t_codebase_measured", _item(_zip(repo)), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    stats = json.loads(result.findings[0].evidence)
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, {len(HOSTILE)} hostile files: "
+        f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB"
+    )
+    assert stats["findings"]["code.truncated"] == f"Skipped: parse_limit {len(HOSTILE)}"
+    assert "code.nothing_analysed" not in stats["findings"]
 
 
 def test_zip_of_1000_tiny_files_within_budget() -> None:
@@ -150,14 +220,15 @@ def test_zip_of_1000_tiny_files_within_budget() -> None:
 
 
 def _worst_case_repository() -> bytes:
-    # 1000 files, just under 50 MB uncompressed: one dense 1 MB single-line JS file plus 999
-    # files of about 49 KB of repeated source across all languages.
+    # 1000 files, just under 50 MB uncompressed: one dense 1 MB single-line JS file, one hostile
+    # Java file and 998 files of about 49 KB of repeated source across all languages.
     unit = b"var a=[1,2,3].map(function(x){return x*2});"
     files = {"repo/web/dense.js": unit * (MB // len(unit))}
     languages = sorted(HELLO)
     ext = {"python": "py", "javascript": "js", "typescript": "ts", "java": "java", "c": "c"}
     ext |= {"cpp": "cpp", "go": "go"}
-    for i in range(999):
+    files["repo/src/hostile.java"] = HOSTILE["X.java"]
+    for i in range(998):
         language = languages[i % len(languages)]
         body = HELLO[language] * (49_000 // len(HELLO[language]))
         files[f"repo/src/f{i:03d}.{ext[language]}"] = body
@@ -178,7 +249,7 @@ def test_worst_case_repository_in_strict_child() -> None:
         30,
         512 * MB,
         "strict",
-        extra_modules=("tests.engines.codebase.parser_engines",),
+        extra_modules=HELPERS,
     )
     seconds = time.perf_counter() - t0
     stats = json.loads(result.findings[0].evidence)
@@ -189,3 +260,5 @@ def test_worst_case_repository_in_strict_child() -> None:
     )
     assert seconds < 30 and stats["rss_peak"] < 512 * MB
     assert "source:javascript" in stats["findings"]["code.inventory"]
+    # The dense 1 MB file is parsed in full; only the hostile file is skipped.
+    assert stats["findings"]["code.truncated"] == "Skipped: parse_limit 1"

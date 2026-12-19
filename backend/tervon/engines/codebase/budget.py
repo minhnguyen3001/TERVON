@@ -3,6 +3,17 @@ silently dropped."""
 
 import time
 from collections import Counter
+from enum import StrEnum
+
+
+class SkipReason(StrEnum):
+    DEADLINE = "deadline"
+    FILE_TOO_LARGE = "file_too_large"
+    FINDING_CAP = "finding_cap"
+    MINIFIED = "minified"
+    PARSE_ERROR = "parse_error"
+    PARSE_LIMIT = "parse_limit"
+    VENDOR = "vendor"
 
 
 class Budget:
@@ -13,10 +24,10 @@ class Budget:
         self._deadline = time.monotonic() + deadline_s
         self.max_file_bytes = max_file_bytes
         self.max_findings = max_findings
-        self.skipped: Counter[str] = Counter()
+        self.skipped: Counter[SkipReason] = Counter()
 
     def expired(self) -> bool:
         return time.monotonic() >= self._deadline
 
-    def skip(self, reason: str, count: int = 1) -> None:
-        self.skipped[reason] += count
+    def skip(self, reason: SkipReason, count: int = 1) -> None:
+        self.skipped[SkipReason(reason)] += count  # an unknown reason raises ValueError

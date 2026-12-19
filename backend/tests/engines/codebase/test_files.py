@@ -1,6 +1,8 @@
 import pytest
 
-from tervon.engines.codebase.budget import Budget
+from tervon.core.config import Settings
+from tervon.engines.codebase import MAX_ARCHIVE_BYTES, MAX_ARCHIVE_FILES
+from tervon.engines.codebase.budget import Budget, SkipReason
 from tervon.engines.codebase.files import FileKind, classify
 
 
@@ -56,7 +58,15 @@ def test_budget_counts_skips_and_expires() -> None:
     b = Budget(0)
     assert b.expired()
     assert Budget(60).expired() is False
-    b.skip("file_too_large")
-    b.skip("file_too_large")
+    b.skip(SkipReason.FILE_TOO_LARGE)
+    b.skip(SkipReason.FILE_TOO_LARGE)
     assert b.skipped == {"file_too_large": 2}
+    with pytest.raises(ValueError):
+        b.skip("made up")  # type: ignore[arg-type]
     assert (b.max_file_bytes, b.max_findings) == (1_000_000, 300)
+
+
+def test_child_archive_limits_equal_the_settings_defaults() -> None:
+    fields = Settings.model_fields
+    assert MAX_ARCHIVE_FILES == fields["max_archive_files"].default
+    assert MAX_ARCHIVE_BYTES == fields["max_archive_uncompressed_bytes"].default
