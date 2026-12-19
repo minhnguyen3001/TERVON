@@ -14,3 +14,5 @@ coverage/
 next-env.d.ts
 graphify-out/
 .superpowers/
+test-results/
+playwright-report/

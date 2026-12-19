@@ -36,8 +36,17 @@ npm ci
 TERVON_ORIGIN=http://localhost:3000 npm run build   # default origin; must be a bare http(s) origin
 ```
 
-Load `dist/` with Chrome's "Load unpacked" (chrome://extensions, Developer mode). Needs Chrome 127
-or newer.
+Load it unpacked (Chrome 127 or newer):
+
+1. Open `chrome://extensions` and turn on "Developer mode" (top right).
+2. Click "Load unpacked" and choose the `apps/extension/dist` folder.
+3. Check that the card shows the ID `djlnkfjpfogmpkploeglpnegkeffjnlf`, then pin "TERVON link check"
+   from the puzzle-piece menu.
+4. Start the TERVON server with that ID in `TERVON_ALLOWED_ORIGINS` (below). After a rebuild,
+   press the card's reload button.
+
+Not published in the Chrome Web Store: that needs a developer account with a one-time
+registration fee, and the owner has not decided on it.
 
 ## Extension ID and the server's origin check
 
@@ -52,17 +61,46 @@ next to the site's own (the variable replaces the default list):
 TERVON_ALLOWED_ORIGINS='["http://localhost:3000","http://127.0.0.1:3000","chrome-extension://djlnkfjpfogmpkploeglpnegkeffjnlf"]'
 ```
 
-Known gap: the backend's origin check (`backend/tervon/api/csrf.py`) parses only `http` and `https`
-origins, so today it refuses a `chrome-extension://` origin even when listed. It needs a small
-backend change, verified in a real browser in the next step.
+Measured in Chromium (see "Browser test" below): with the ID listed, the extension's POSTs pass;
+another extension's POSTs (from a copy of `dist/` without the fixed key, so a different ID) get
+`403 {"detail":"Cross-site request refused"}`. Chrome sends the user's `tervon_session` cookie
+with that other extension's requests too (measured), so this origin check is what stops it.
 
-## Session cookie: open question
+## Session cookie
 
-The popup sends every request with `credentials: "include"` so the `tervon_session` cookie
-(SameSite=Lax) set by the demo session comes back on the analyze and result calls. Whether Chrome
-sends that cookie from an extension page to the TERVON origin is not yet established; it is tested
-in a real browser in the next step. Requests are made from the popup page, not the service worker,
-so closing the popup stops a check in progress.
+The popup sends every request with `credentials: "include"`. Measured in Chromium 159 (Playwright's
+build, new headless mode) against the Docker Compose stack: the demo session's `Set-Cookie`
+(`tervon_session=...; HttpOnly; Max-Age=3600; Path=/; SameSite=lax`, no `Secure` on plain-http
+localhost) is stored for the TERVON origin, and every
+later analyze and result call from the popup carries it. The flow is: `POST /analyses` 401,
+`GET /demo/challenge` 200, `POST /demo/session` 201, `POST /analyses` 202 with the cookie, then the
+result polls with the cookie. (Why, as far as known and not tested separately: Chrome treats a
+request from an extension page to a host the extension has host permission for as same-site.)
+Requests are made from the
+popup page, not the service worker, so closing the popup stops a check in progress.
+
+## Browser test
+
+`e2e/` loads the built `dist/` into Playwright's Chromium (own `package.json`, so `npm test` above
+is unaffected) and drives it against a running TERVON stack. All pages are synthetic, on invented
+`.test`/`.invalid` hosts served by a local server inside the test; nothing is fetched from the
+internet. The toolbar click is CDP `Extensions.triggerAction` (needs
+`--enable-unsafe-extension-debugging`; the test starts Chromium with it). Chrome's native context
+menu cannot be clicked from Playwright, so that test checks the menu item exists and fires the
+extension's real `contextMenus.onClicked` listener with a link.
+
+From the repo root, with `POSTGRES_PASSWORD` and `TERVON_SERVER_SECRET` set (in `.env` or the shell):
+
+```sh
+TERVON_ALLOWED_ORIGINS='["http://localhost:3000","http://127.0.0.1:3000","chrome-extension://djlnkfjpfogmpkploeglpnegkeffjnlf"]' \
+  docker compose up --build -d --wait
+cd apps/extension && npm ci && TERVON_ORIGIN=http://localhost:3000 npm run build
+cd e2e && npm ci && npx playwright install chromium && npm run e2e   # HEADED=1 shows the window
+```
+
+`TERVON_E2E_ORIGIN` overrides the server (default `http://localhost:3000`; build with the same
+origin). One run uses one demo session and about five analyses of the server's per-client hourly
+limits (10 and 20), so several runs in an hour, or a run right after the smoke test, can hit 429.
 
 ## Development
 

@@ -68,6 +68,8 @@ cd apps/dashboard && npm ci && npm run lint && npm run typecheck && npm test && 
 uv run --project backend --frozen pytest scripts/test_check_release_age.py scripts/test_smoke_pow.py
 # End-to-end, against the running Docker stack
 python3 scripts/smoke_test.py
+# Chrome plug-in in a real Chromium, against the running stack (see apps/extension/README.md)
+cd apps/extension/e2e && npm ci && npx playwright install chromium && npm run e2e
 ```
 
 The smoke test starts a demo session, analyzes every sample and checks that each analysis
