@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "TERVON link check",
+  "version": "0.1.0",
+  "description": "Send a web address (and, only if you ask, the page's form and link structure) to a TERVON server for a phishing check.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxprXSwOqI2i7zwpz1I/ExOwG2ZTOpfw7Gw9q03bScP86jO+yS73QPChgee+msgMcvigvxH8H0PuBt6xNpu3gRf/6tGevTmTHOL/Vktohk22KzDcaHB7a0tooOybXXSbu84oMqufIf1RwJBsz4NdhzzDXu2UWQwjmhC5tUq7nwWhXGPQTO7h3l1IxGoKL38CSG/w36/PVSBl6WypXETsccD+LfSADBk8Ko3pDZDO6GtFlrPzLMWCrp9WDUqDdc1UX+/6HogYfhJnwa21iLN6wp7ibauwHKvtgDEJYONNOq3MwVp865JnK1xriIssDNmS5oUJMje25wF5Spmx7krT73wIDAQAB",
+  "minimum_chrome_version": "127",
+  "permissions": ["activeTab", "contextMenus", "scripting"],
+  "host_permissions": ["http://localhost:3000/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Check this page with TERVON", "default_popup": "popup.html" }
+}
