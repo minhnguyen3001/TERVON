@@ -1,3 +1,4 @@
+import { JSDOM } from "jsdom";
 import { expect, test } from "vitest";
 import { collectPageFeatures, collectPageStructure, type PageFeatures } from "./pageFeatures";
 
@@ -40,12 +41,13 @@ const PAGE = `<!doctype html><html><head><title>Very Secret Title</title></head>
   <iframe src="https://tracker.test/" width="0" height="0"></iframe>
 </body></html>`;
 
-function load(html: string): Document {
-  return new DOMParser().parseFromString(html, "text/html");
+/** A document at the page's address, so baseURI is what a browser would report. */
+function load(html: string, url: string): Document {
+  return new JSDOM(html, { url }).window.document;
 }
 
 test("test_page_features_match_schema_exactly_and_exclude_title_and_text", () => {
-  const f = collectPageFeatures(load(PAGE), "https://bank.example.test/login");
+  const f = collectPageFeatures(load(PAGE, "https://bank.example.test/login"), "https://bank.example.test/login");
   assertSchema(f);
   expect(f).toEqual({
     forms: [
@@ -83,7 +85,7 @@ test("test_page_features_match_schema_exactly_and_exclude_title_and_text", () =>
 
 test("page features cap forms and fields at 20 and see no hidden frame on a plain page", () => {
   const inputs = "<input>".repeat(25);
-  const f = collectPageFeatures(load(`<form>${inputs}</form>`.repeat(25)), "https://a.test/");
+  const f = collectPageFeatures(load(`<form>${inputs}</form>`.repeat(25), "https://a.test/"), "https://a.test/");
   assertSchema(f);
   expect(f.forms).toHaveLength(20);
   expect(f.forms[0].field_types).toHaveLength(20);
@@ -94,7 +96,7 @@ test("collectPageStructure is self-contained, so chrome.scripting can inject it 
   // executeScript serialises the function's source: it must not reach anything outside itself.
   const copy = new Function(`return (${collectPageStructure.toString()})`)() as typeof collectPageStructure;
   const url = "https://bank.example.test/login";
-  expect(copy(load(PAGE), url)).toEqual(collectPageStructure(load(PAGE), url));
+  expect(copy(load(PAGE, url), url)).toEqual(collectPageStructure(load(PAGE, url), url));
 });
 
 test("collectPageStructure gives nothing when the page is no longer the previewed one", () => {
@@ -107,16 +109,28 @@ test("registered domains come from the Public Suffix List", () => {
   const html = `<form action="https://www.web.de/login"><input type="password"></form>
     <form action="https://b.github.io/x"><input type="password"></form>
     ${'<a href="https://b.github.io/">b</a>'.repeat(3)}<a href="https://login.web.de/">w</a>`;
-  const f = collectPageFeatures(load(html), "https://login.web.de/");
+  const f = collectPageFeatures(load(html, "https://login.web.de/"), "https://login.web.de/");
   expect(f.forms.map((x) => x.action_same_registered_domain)).toEqual([true, false]);
   expect([f.link_count, f.external_link_count]).toEqual([4, 3]);
-  const g = collectPageFeatures(load(html), "https://a.github.io/");
+  const g = collectPageFeatures(load(html, "https://a.github.io/"), "https://a.github.io/");
   expect(g.forms.map((x) => x.action_same_registered_domain)).toEqual([false, false]);
 });
 
 test("inputs tied to a form by form= count, wherever they sit", () => {
   const html = `<form id="f" action="/x"><input type="email"></form><div><input form="f" type="password"></div>`;
-  const f = collectPageFeatures(load(html), "https://a.test/");
+  const f = collectPageFeatures(load(html, "https://a.test/"), "https://a.test/");
   expect(f.forms[0].has_password_field).toBe(true);
   expect(f.forms[0].field_types).toEqual(["email", "password"]);
+});
+
+test("<base href> cannot hide a cross-domain password form or its links", () => {
+  const body = `<form method="post" action="post"><input type="password"></form><a href="x">x</a><a href="/y">y</a>`;
+  const page = "https://bank.example.test/login";
+  const base = collectPageFeatures(load(`<base href="https://collector.test/">${body}`, page), page);
+  expect(base.forms[0].action_same_registered_domain).toBe(false);
+  expect([base.link_count, base.external_link_count]).toEqual([2, 2]);
+  const plain = collectPageFeatures(load(body, page), page);
+  expect(plain.forms[0].action_same_registered_domain).toBe(true);
+  expect([plain.link_count, plain.external_link_count]).toEqual([2, 0]);
+  assertSchema(base);
 });

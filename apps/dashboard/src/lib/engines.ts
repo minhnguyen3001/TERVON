@@ -3,7 +3,7 @@
 export const ENGINES_TODAY = [
   {
     name: "phishing",
-    text: "Phishing rules on links, emails, pasted text and page details sent in by a client (the TERVON browser plug-in is not available yet).",
+    text: "Phishing rules on links, emails, pasted text and page details sent in by a client (the TERVON browser plug-in can send an address or page structure; load it unpacked; it is not in the Chrome Web Store).",
   },
   {
     name: "indicator_inventory",

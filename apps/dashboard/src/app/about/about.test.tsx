@@ -37,4 +37,30 @@ describe("About page", () => {
     expect(screen.getByRole("heading", { name: "Data" })).toBeTruthy();
     expect(text).not.toMatch(/\bsafe\b/i);
   });
+
+  it("describes the platform and the plug-in accurately", () => {
+    const text = render(<AboutPage />).container.textContent!;
+    expect(text).toContain("TERVON is a cybersecurity analysis platform");
+    expect(text).not.toMatch(/\bAI\b/);
+    expect(text).toContain("It does not use a model");
+    expect(text).toContain("the TERVON browser plug-in can send an address or page structure");
+    expect(text).toContain("load it unpacked; it is not in the Chrome Web Store");
+    expect(text).not.toContain("not available yet");
+  });
+
+  it("test_about_data_statement_matches_the_readme_retention_wording", () => {
+    render(<AboutPage />);
+    const data = within(screen.getByRole("list", { name: "Data" })).getAllByRole("listitem").map((li) => li.textContent);
+    expect(data).toEqual([
+      "The file or text you submit is deleted from the database as soon as its analysis ends.",
+      "The results can quote parts of it: links, addresses, short excerpts and the file name.",
+      "Demo results are deleted when the demo session ends, one hour after it starts.",
+      "Results of registered accounts are not deleted automatically.",
+      "Copies may remain briefly in database storage until Postgres vacuums.",
+      "To limit abuse, TERVON's database keeps a keyed hash of your IP address, never the address itself. The hash changes every day and its counters are deleted after two hours. The servers or proxies that host TERVON may keep their own access logs.",
+    ]);
+    const text = document.body.textContent!;
+    expect(text).not.toContain("deleted as soon as its analysis finishes");
+    expect(text).not.toContain("together with everything else");
+  });
 });

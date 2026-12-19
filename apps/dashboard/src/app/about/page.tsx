@@ -7,7 +7,7 @@ export default function AboutPage() {
     <div className="max-w-3xl space-y-6">
       <h1 className="text-2xl font-semibold">About and limits</h1>
       <p className="text-muted">
-        TERVON is an AI cybersecurity intelligence platform that is being built in stages. This page says what works
+        TERVON is a cybersecurity analysis platform that is being built in stages. This page says what works
         today and what does not.
       </p>
 
@@ -57,16 +57,17 @@ export default function AboutPage() {
         <h2 id="data-heading" className="text-lg font-semibold">
           Data
         </h2>
-        {/* Privacy wording: needs owner approval before it goes live. */}
-        <ul className="mt-2 list-disc space-y-1 pl-5">
-          <li>What you submit is deleted as soon as its analysis finishes.</li>
+        {/* Privacy wording: still needs the owner's approval before any public deployment. */}
+        <ul aria-label="Data" className="mt-2 list-disc space-y-1 pl-5">
+          <li>The file or text you submit is deleted from the database as soon as its analysis ends.</li>
+          <li>The results can quote parts of it: links, addresses, short excerpts and the file name.</li>
+          <li>Demo results are deleted when the demo session ends, one hour after it starts.</li>
+          <li>Results of registered accounts are not deleted automatically.</li>
+          <li>Copies may remain briefly in database storage until Postgres vacuums.</li>
           <li>
-            Results from a demo session are deleted when the session ends, one hour after it starts, together with
-            everything else the session created.
-          </li>
-          <li>
-            To limit abuse, TERVON keeps a keyed hash of your IP address, never the address itself. The hash changes every
-            day and the counters that use it are deleted after two hours.
+            To limit abuse, TERVON&apos;s database keeps a keyed hash of your IP address, never the address itself. The hash
+            changes every day and its counters are deleted after two hours. The servers or proxies that host TERVON may
+            keep their own access logs.
           </li>
         </ul>
       </section>

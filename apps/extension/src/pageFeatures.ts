@@ -39,11 +39,17 @@ export function collectPageStructure(doc: Document | null, pageUrl: string, expe
   const MAX_ITEMS = 20;
   const MAX_LINK_HOSTS = 1_000_000;
   const KNOWN: string[] = ["text", "password", "email", "tel", "hidden", "search", "number"];
+  // Relative addresses resolve against the document's base URL, as the browser does, so a
+  // <base href> cannot hide where a form posts. An unusable base (about:blank) falls back to pageUrl.
   const parse = (href: string): URL | null => {
     try {
-      return new URL(href, pageUrl);
+      return new URL(href, d.baseURI);
     } catch {
-      return null;
+      try {
+        return new URL(href, pageUrl);
+      } catch {
+        return null;
+      }
     }
   };
 
