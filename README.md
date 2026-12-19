@@ -7,25 +7,34 @@ and so on) in a web dashboard.
 
 ## Status
 
-This is Phase 1, the foundation. It includes:
+This is Phase 2. It runs on your own machine (Docker); there is no public TERVON site. It
+includes:
 
 - the intake pipeline: upload and paste, type detection, safe archive handling, size and rate
-  limits, a database queue and a worker that runs engines in an isolated child process
-- one engine, the **indicator inventory**, which lists the indicators found in the input
-- demo sessions (protected by a proof-of-work), accounts and API keys, synthetic samples and
-  a dashboard (Overview, Analyze, Samples)
+  limits, a fair database queue and a worker that runs engines in an isolated child process
+  (own user and network namespace, plus a seccomp filter the child installs on itself)
+- the **phishing engine**: 26 fixed rules over links (12), emails and their HTML (10) and
+  pasted-page structure (4). It reports a verdict in plain words; it never says "safe": when no
+  rule matches it says "No rule matched" and lists what TERVON did not check
+- the **indicator inventory** engine, which lists the indicators found in the input
+- demo sessions (protected by a proof-of-work), accounts and API keys, synthetic samples, and a
+  dashboard (Overview, Analyze, Samples, About) with a per-request Content-Security-Policy
+- a **Chrome plug-in** (`apps/extension`) that sends one cleaned address, and only on request
+  the page's form and link structure, for a check
 
-**No phishing, codebase or network detection engines exist yet.** TERVON does not yet say
-whether something is malicious. TERVON makes no claims about detection accuracy or
-performance.
+**No codebase or network detection engines exist yet.** The rules are hand-written heuristics:
+they can miss real phishing and can flag legitimate pages. TERVON makes no claims about
+detection accuracy or performance.
 
 ## Do not upload private material
 
 Do not upload real emails, credentials, source code or captures that you are not allowed to
 share. Uploaded content is treated as untrusted: it is never executed, never fetched and never
-logged, and it is deleted from the database as soon as its analysis ends. Copies may remain
-briefly in database storage (dead rows and the write-ahead log) until Postgres vacuums and
-checkpoints. Demo data is deleted after 1 hour.
+logged, and the submitted file or text is deleted from the database as soon as its analysis
+ends. The results can quote parts of it (links, addresses, short excerpts, the file name); demo
+results are deleted when the demo session ends, 1 hour after it starts, and results of
+registered accounts are not deleted automatically. Copies may remain briefly in database
+storage (dead rows and the write-ahead log) until Postgres vacuums and checkpoints.
 
 ## Run it (Docker)
 
