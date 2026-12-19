@@ -102,3 +102,32 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose down -v
+
+  extension-e2e:
+    needs: [extension]
+    runs-on: ubuntu-latest
+    env:
+      TERVON_ALLOWED_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000","chrome-extension://djlnkfjpfogmpkploeglpnegkeffjnlf"]'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Allow unprivileged user namespaces (the worker's engine isolation needs them)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Throwaway secrets for this run
+        run: |
+          umask 077
+          printf 'POSTGRES_PASSWORD=%s\nTERVON_SERVER_SECRET=%s\n' \
+            "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+      - run: docker compose up --build -d --wait --wait-timeout 300
+      - run: npm ci && TERVON_ORIGIN=http://localhost:3000 npm run build
+        working-directory: apps/extension
+      - run: npm ci && npx playwright install --with-deps chromium && npm run e2e
+        working-directory: apps/extension/e2e
+      - name: Stack logs (no uploaded content is ever logged)
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
