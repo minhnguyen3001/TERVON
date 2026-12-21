@@ -16,7 +16,14 @@ from tervon.engines.codebase import CodebaseEngine
 from tervon.engines.codebase.budget import Budget, SkipReason
 from tervon.engines.codebase.files import display_path
 from tervon.engines.codebase.rules import RULES
-from tervon.engines.codebase.secrets import MAX_LINE, MAX_MATCHES, RawHit, mask, scan_secrets
+from tervon.engines.codebase.secrets import (
+    MAX_EXAMINED,
+    MAX_HITS,
+    MAX_LINE,
+    RawHit,
+    mask,
+    scan_secrets,
+)
 from tervon.intake.types import InputType
 from tervon.workers.isolation import run_isolated
 
@@ -270,12 +277,32 @@ def test_engine_scans_every_text_file_and_sanitises_paths() -> None:
     assert "binary 2" in inventory
 
 
-def test_matches_per_rule_per_file_are_capped_and_counted() -> None:
+def test_kept_hits_per_pattern_per_file_are_capped_and_counted() -> None:
     budget = Budget(60)
-    text = f'k = "{AWS}"\n' * (MAX_MATCHES + 7) + 'password = "changeme-changeme"\n' * 60
+    text = f'k = "{AWS}"\n' * (MAX_HITS + 7)
     hits = scan_secrets("x.env", text, budget)
-    assert len(hits) == MAX_MATCHES and {h.rule_id for h in hits} == {"secret.aws_access_key"}
-    assert budget.skipped == {SkipReason.FINDING_CAP: 7 + 10}  # aws 7, placeholders 10
+    assert len(hits) == MAX_HITS and {h.rule_id for h in hits} == {"secret.aws_access_key"}
+    assert budget.skipped == {SkipReason.SECRET_CAP: 7}  # candidates never examined
+
+
+def test_decoys_do_not_hide_a_real_secret() -> None:
+    budget = Budget(60)
+    decoys = "".join(f'password = "changeme-placeholder-{i}"\n' for i in range(60))
+    hits = scan_secrets("x.env", decoys + f'password = "{GENERIC}"\n', budget)
+    assert [(h.rule_id, h.line) for h in hits] == [("secret.generic_assignment", 61)]
+    assert not budget.skipped
+
+
+def test_examined_candidates_are_bounded_and_counted() -> None:
+    budget = Budget(60)
+    decoys = 'password = "changeme-placeholder"\n' * (MAX_EXAMINED + 5)
+    assert scan_secrets("x.env", decoys + f'password = "{GENERIC}"\n', budget) == []
+    assert budget.skipped == {SkipReason.SECRET_CAP: 6}  # 5 decoys and the real one
+
+
+def test_two_distinct_secrets_on_one_line_are_both_reported() -> None:
+    hits = scan_secrets("x.env", f'a = "{AWS}"; b = "{AWS[:-1]}Z"\n')
+    assert [(h.rule_id, h.line) for h in hits] == [("secret.aws_access_key", 1)] * 2
 
 
 def _hostile_secret_repository() -> bytes:

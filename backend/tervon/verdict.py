@@ -26,6 +26,10 @@ _CODE_DID_NOT_CHECK = (
     "Build and CI scripts",
     "Binary and generated files",
     "Anything past the size, time or file-count limits",
+    "Secrets past the first 10,000 characters of a line",
+    "Encoded or split secrets",
+    "Secrets in version-control history",
+    "Files in build, dist, target and other vendored folders",
 )
 SKIPPED = "Parts of this input that were past a size or nesting limit"
 SKIP_RULES = ("email.truncated", "engine.truncated", "code.truncated")
@@ -39,6 +43,8 @@ def verdict(findings: Sequence[tuple[str, str]], input_type: str = "email") -> V
     severities = [s for engine, s in findings if engine != "indicator_inventory"]
     if any(s in ("HIGH", "CRITICAL") for s in severities):
         return "findings" if code else "dangerous"
+    if code and "LOW" in severities:  # a listed code finding never sits beside "No rule matched"
+        return "review"
     if "MEDIUM" in severities or severities.count("LOW") >= 2:
         return "review" if code else "suspicious"
     return "no_rule_matched"

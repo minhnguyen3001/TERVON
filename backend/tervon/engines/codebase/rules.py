@@ -45,12 +45,16 @@ RULES: dict[str, Rule] = {
         Severity.INFO,
         None,
         "code",
-        "Some files were skipped or only partly read: vendored, minified, past a size, time or "
-        "parse limit, lines past 10,000 characters were scanned for secrets only up to there, or "
-        "findings past the limit were dropped. Counts are in the evidence.",
+        "Some files were skipped or only partly read. Counts are in the evidence, by reason: "
+        "vendor and minified files (not read); deadline, file_too_large and parse_limit files "
+        "(past a time, size or parse limit); parse_error files (read with syntax errors); "
+        "long_line lines (scanned for secrets only in their first 10,000 characters); "
+        "secret_cap possible secrets (matches in one file past the per-file limit, never "
+        "examined, so some may be secrets); finding_cap findings (found but not listed, past "
+        "the limit of listed findings).",
         _SUMMARY_FIX,
-        "TERVON did not fully check some files: they were vendored, minified or past a size, "
-        "time or parse limit.",
+        "TERVON did not fully check some files or lines, or did not list every finding: some "
+        "parts were past a size, time or count limit.",
     ),
 }
 

@@ -5,8 +5,10 @@ Every pattern is precompiled and linear in practice: each typed one starts with 
 the regex engine can search for it fast) followed by a lookbehind on the character before it,
 so a run of token characters is tried from one start only; repeats are bounded and
 possessive, so nothing is retried; no pattern crosses a newline. Lines past MAX_LINE characters
-are scanned up to MAX_LINE only and counted as `long_line`; past MAX_MATCHES matches of one
-pattern in one file the rest are counted as `finding_cap`, which bounds the work per file.
+are scanned up to MAX_LINE only and counted as `long_line`. The regex scan of a file is always
+complete; what is bounded is the Python work on its matches: per pattern per file, at most
+MAX_HITS kept hits and MAX_EXAMINED matches examined. Matches never examined once either bound
+is reached are counted as `secret_cap`.
 """
 
 import bisect
@@ -19,7 +21,8 @@ from typing import NamedTuple
 from tervon.engines.codebase.budget import Budget, SkipReason
 
 MAX_LINE = 10_000
-MAX_MATCHES = 50  # per pattern per file, kept or not; the rest are counted as finding_cap
+MAX_HITS = 50  # kept hits per pattern per file
+MAX_EXAMINED = 1000  # matches examined per pattern per file, kept or rejected
 _TEST_DIRS = {"test", "tests", "fixtures", "examples", "docs"}
 _TEST_SUFFIX = ".test_path"  # rules.py holds the lowered twin of every secret rule under it
 
@@ -100,14 +103,15 @@ def scan_secrets(path: str, text: str, budget: Budget | None = None) -> list[Raw
         if budget is not None:
             budget.skip(SkipReason.LONG_LINE, len(long))
     starts = list(accumulate((len(line) + 1 for line in lines[:-1]), initial=0))
-    found: dict[tuple[int, str], str] = {}  # (line, rule) -> snippet; first hit on a line wins
+    found: list[tuple[int, int, str, str]] = []  # (line, offset, rule, snippet)
     typed_lines: set[int] = set()  # a line a typed rule matched is not reported again as generic
     for rule_id, pattern in (*_TYPED, (_GENERIC_ID, _GENERIC)):
         matches = pattern.finditer(text)
-        for tried, m in enumerate(matches):
-            if tried == MAX_MATCHES:
+        kept = 0
+        for examined, m in enumerate(matches):
+            if kept == MAX_HITS or examined == MAX_EXAMINED:
                 if budget is not None:
-                    budget.skip(SkipReason.FINDING_CAP, 1 + sum(1 for _ in matches))
+                    budget.skip(SkipReason.SECRET_CAP, 1 + sum(1 for _ in matches))
                 break
             line = bisect.bisect_right(starts, m.start())
             if rule_id != _GENERIC_ID:
@@ -117,9 +121,10 @@ def scan_secrets(path: str, text: str, budget: Budget | None = None) -> list[Raw
                 continue
             else:
                 snippet = mask(m[2])
-            found.setdefault((line, rule_id), snippet)
+            found.append((line, m.start(), rule_id, snippet))
+            kept += 1
     suffix = _TEST_SUFFIX if _TEST_DIRS.intersection(_dirs(path)) else ""
-    return [RawHit(rule + suffix, line, s) for (line, rule), s in sorted(found.items())]
+    return [RawHit(rule + suffix, line, snip) for line, _, rule, snip in sorted(found)]
 
 
 def _dirs(path: str) -> list[str]:

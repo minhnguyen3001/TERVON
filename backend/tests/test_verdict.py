@@ -71,7 +71,7 @@ C = "codebase"
     [
         ([], "no_rule_matched"),
         ([(C, "INFO"), (C, "INFO")], "no_rule_matched"),
-        ([(C, "LOW")], "no_rule_matched"),
+        ([(C, "LOW")], "review"),  # any listed finding: never "No rule matched" beside it
         ([(C, "LOW"), (C, "LOW")], "review"),
         ([(C, "MEDIUM")], "review"),
         ([(C, "HIGH")], "findings"),
@@ -83,6 +83,11 @@ def test_repository_verdict_uses_code_values(
     findings: list[tuple[str, str]], expected: str
 ) -> None:
     assert verdict(findings, "repository") == expected
+
+
+def test_one_low_finding_is_not_enough_for_email() -> None:
+    assert verdict([(P, "LOW")], "email") == "no_rule_matched"
+    assert verdict([(P, "LOW"), (P, "LOW")], "email") == "suspicious"
 
 
 def test_verdict_defaults_to_email_wording() -> None:
@@ -100,6 +105,10 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
         "Build and CI scripts",
         "Binary and generated files",
         "Anything past the size, time or file-count limits",
+        "Secrets past the first 10,000 characters of a line",
+        "Encoded or split secrets",
+        "Secrets in version-control history",
+        "Files in build, dist, target and other vendored folders",
     )
     assert not any("Phishing" in line or "Threat-feed" in line for line in lines)
     skipped = did_not_check("repository", skipped=True)
