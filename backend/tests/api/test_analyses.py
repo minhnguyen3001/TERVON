@@ -997,8 +997,9 @@ def test_did_not_check_always_present_when_finished(owner: TestClient, db_engine
         run_worker(db_engine)
         body = owner.get(f"{URL}/{analysis_id}").json()
         assert body["status"] == "succeeded"
-        assert "Threat-feed listings" in body["did_not_check"]
-        assert ("Phishing in this input type is not analysed yet" in body["did_not_check"]) is extra
+        assert ("Threat-feed listings" in body["did_not_check"]) is not extra
+        assert ("Logic and design flaws" in body["did_not_check"]) is extra
+        assert "Phishing in this input type is not analysed yet" not in body["did_not_check"]
 
 
 def test_clean_result_never_contains_the_word_safe_except_in_the_negated_sentence(
@@ -1022,6 +1023,24 @@ def test_verdict_and_summary_from_phishing_findings(owner: TestClient, db: Sessi
     add_finding(db, analysis_id, "indicator_inventory", "CRITICAL", "Ignored.")
     body = owner.get(f"{URL}/{analysis_id}").json()
     assert body["verdict"] == "dangerous" and body["verdict_summary"] == "High one."
+
+
+def test_repository_verdict_uses_code_values_and_codebase_plain(
+    owner: TestClient, db: Session
+) -> None:
+    data = make_zip({"pyproject.toml": b"[project]\n", "a.py": b"print(1)\n"})
+    analysis_id = UUID(upload(owner, data, "repo.zip").json()["id"])
+    db.execute(update(Analysis).where(Analysis.id == analysis_id).values(status="succeeded"))
+    add_finding(db, analysis_id, "codebase", "INFO", "Counted.", "code.inventory")
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["verdict"] == "no_rule_matched"
+    assert body["verdict_summary"] == "No rule matched. TERVON cannot prove something is safe."
+    add_finding(db, analysis_id, "codebase", "MEDIUM", "Medium code.")
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["verdict"] == "review" and body["verdict_summary"] == "Medium code."
+    add_finding(db, analysis_id, "codebase", "HIGH", "High code.")
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["verdict"] == "findings" and body["verdict_summary"] == "High code."
 
 
 def test_no_rule_matched_keeps_the_required_sentence_even_with_a_phishing_plain(
@@ -1048,7 +1067,7 @@ def test_summary_is_null_when_a_verdict_has_no_phishing_plain(
     assert body["verdict_summary"] is None
 
 
-@pytest.mark.parametrize("rule_id", ["email.truncated", "engine.truncated"])
+@pytest.mark.parametrize("rule_id", ["email.truncated", "engine.truncated", "code.truncated"])
 def test_did_not_check_says_parts_were_skipped(
     owner: TestClient, db: Session, rule_id: str
 ) -> None:

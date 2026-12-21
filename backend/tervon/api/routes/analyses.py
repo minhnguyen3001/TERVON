@@ -350,12 +350,12 @@ def get_analysis(analysis_id: UUID, principal: CurrentPrincipal, db: DbSession) 
                 Finding.analysis_id == analysis_id
             )
         )
-        result = verdict([(engine, sev) for engine, sev in pairs])
+        result = verdict([(engine, sev) for engine, sev in pairs], analysis.input_type)
         top_plain = db.scalar(
             scoped(select(Finding.plain), Finding, principal.org_id)
             .where(
                 Finding.analysis_id == analysis_id,
-                Finding.engine == "phishing",
+                Finding.engine.in_(("phishing", "codebase")),  # plain pinned to a rules table
                 Finding.plain.is_not(None),
             )
             .order_by(rank.desc(), Finding.id)

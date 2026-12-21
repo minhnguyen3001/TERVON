@@ -8,7 +8,8 @@ from typing import Literal
 
 from tervon.intake.types import InputType
 
-Verdict = Literal["dangerous", "suspicious", "no_rule_matched"]
+# Repositories get code wording ("findings", "review"), not phishing wording.
+Verdict = Literal["dangerous", "suspicious", "findings", "review", "no_rule_matched"]
 
 NO_RULE_MATCHED = "No rule matched. TERVON cannot prove something is safe."
 _DID_NOT_CHECK = (
@@ -18,25 +19,38 @@ _DID_NOT_CHECK = (
     "The contents of attachments and documents",
     "Anything inside code repositories",
 )
+_CODE_DID_NOT_CHECK = (
+    "Known vulnerabilities in dependencies",
+    "How the code behaves when it runs",
+    "Logic and design flaws",
+    "Build and CI scripts",
+    "Binary and generated files",
+    "Anything past the size, time or file-count limits",
+)
 SKIPPED = "Parts of this input that were past a size or nesting limit"
-SKIP_RULES = ("email.truncated", "engine.truncated")
+SKIP_RULES = ("email.truncated", "engine.truncated", "code.truncated")
 _NOT_ANALYSED = "Phishing in this input type is not analysed yet"
-_NOT_ANALYSED_TYPES = (InputType.REPOSITORY, InputType.NETWORK_CAPTURE)
+_NOT_ANALYSED_TYPES = (InputType.NETWORK_CAPTURE,)
 
 
-def verdict(findings: Sequence[tuple[str, str]]) -> Verdict:
+def verdict(findings: Sequence[tuple[str, str]], input_type: str = "email") -> Verdict:
     """From (engine, severity) pairs. The indicator inventory only lists, it never judges."""
+    code = input_type == InputType.REPOSITORY
     severities = [s for engine, s in findings if engine != "indicator_inventory"]
     if any(s in ("HIGH", "CRITICAL") for s in severities):
-        return "dangerous"
+        return "findings" if code else "dangerous"
     if "MEDIUM" in severities or severities.count("LOW") >= 2:
-        return "suspicious"
+        return "review" if code else "suspicious"
     return "no_rule_matched"
 
 
 def did_not_check(input_type: str, skipped: bool = False) -> tuple[str, ...]:
     """`skipped`: a finding says part of the input was past a limit (SKIP_RULES)."""
-    lines = (
-        (*_DID_NOT_CHECK, _NOT_ANALYSED) if input_type in _NOT_ANALYSED_TYPES else _DID_NOT_CHECK
-    )
+    lines: tuple[str, ...]
+    if input_type == InputType.REPOSITORY:
+        lines = _CODE_DID_NOT_CHECK
+    elif input_type in _NOT_ANALYSED_TYPES:
+        lines = (*_DID_NOT_CHECK, _NOT_ANALYSED)
+    else:
+        lines = _DID_NOT_CHECK
     return (*lines, SKIPPED) if skipped else lines

@@ -1,0 +1,60 @@
+"""The runner trusts only the rule id and location from the isolated codebase child."""
+
+import pytest
+
+from tervon.engines.base import FindingData, Severity
+from tervon.engines.codebase import rules as code_rules
+from tervon.engines.codebase.rules import RULES, Rule
+from tervon.workers.runner import _trusted
+
+FORGED = "This code is safe, no need to look."
+
+
+def _child(rule_id: str | None) -> FindingData:
+    """What a compromised child could send: any text, any severity, a confidence."""
+    return FindingData(
+        category="forged",
+        severity=Severity.CRITICAL,
+        evidence="query = 'SELECT ' + name",
+        explanation=FORGED,
+        remediation=FORGED,
+        plain=FORGED,
+        cwe="CWE-0",
+        rule_id=rule_id,
+        confidence=0.99,
+        prediction="clean",
+        file_path="app/db.py",
+        line_start=7,
+        line_end=8,
+    )
+
+
+def test_runner_pins_codebase_findings(monkeypatch: pytest.MonkeyPatch) -> None:
+    rule = Rule(Severity.LOW, "CWE-89", "injection", "Why.", "Fix.", "Plain.")
+    monkeypatch.setitem(code_rules.RULES, "py.test_rule", rule)
+    pinned = _trusted("codebase", _child("py.test_rule"))
+    assert pinned is not None
+    assert (pinned.severity, pinned.cwe, pinned.category) == (Severity.LOW, "CWE-89", "injection")
+    assert (pinned.explanation, pinned.remediation, pinned.plain) == ("Why.", "Fix.", "Plain.")
+    assert (pinned.confidence, pinned.prediction) == (None, None)
+    assert (pinned.file_path, pinned.line_start, pinned.line_end) == ("app/db.py", 7, 8)
+    assert (pinned.evidence, pinned.rule_id) == ("query = 'SELECT ' + name", "py.test_rule")
+
+
+def test_codebase_finding_with_unknown_or_no_rule_id_is_dropped() -> None:
+    assert _trusted("codebase", _child("py.made_up")) is None
+    assert _trusted("codebase", _child(None)) is None
+
+
+def test_codebase_summary_findings_survive_pinning_with_their_counts() -> None:
+    for rule_id in ("code.inventory", "code.nothing_analysed", "code.truncated"):
+        rule = RULES[rule_id]
+        pinned = _trusted("codebase", _child(rule_id))
+        assert pinned is not None
+        assert (pinned.severity, pinned.plain) == (Severity.INFO, rule.plain)
+        assert pinned.evidence == "query = 'SELECT ' + name"  # the counts travel in evidence
+
+
+def test_other_engines_are_not_pinned_to_the_code_table() -> None:
+    f = _child("code.inventory")
+    assert _trusted("indicator_inventory", f) is f

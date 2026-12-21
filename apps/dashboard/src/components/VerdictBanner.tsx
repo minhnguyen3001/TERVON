@@ -1,12 +1,15 @@
 import type { Ref } from "react";
 import SafeText from "./SafeText";
 
-export type Verdict = "dangerous" | "suspicious" | "no_rule_matched";
+// "findings" and "review" are the repository (code) values; the others are phishing wording.
+export type Verdict = "dangerous" | "suspicious" | "findings" | "review" | "no_rule_matched";
 
 // Fixed titles. Never the word "safe" here: a clean result only says no rule matched.
 const LEVELS: Record<Verdict, { title: string; border: string }> = {
   dangerous: { title: "This looks dangerous", border: "border-danger" },
   suspicious: { title: "This looks suspicious", border: "border-warn" },
+  findings: { title: "Serious findings", border: "border-danger" },
+  review: { title: "Findings to review", border: "border-warn" },
   no_rule_matched: { title: "No rule matched", border: "border-accent" },
 };
 

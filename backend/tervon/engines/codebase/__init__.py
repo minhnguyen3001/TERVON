@@ -14,6 +14,7 @@ from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severi
 from tervon.engines.codebase.budget import Budget, SkipReason
 from tervon.engines.codebase.files import FileKind, classify
 from tervon.engines.codebase.parsers import parse_bounded
+from tervon.engines.codebase.rules import RULES
 from tervon.intake.archives import UnsafeArchive, UploadTooLarge, read_zip_safely
 from tervon.intake.types import InputType
 
@@ -25,7 +26,6 @@ FILE_SECONDS = 3.0  # one file's parse; a file past it is skipped as parse_limit
 _SOURCE = {k for k in FileKind if k.language}  # manifests are inventoried only (Task 10 parses)
 _SKIPPED_KINDS = {FileKind.VENDOR: SkipReason.VENDOR, FileKind.MINIFIED: SkipReason.MINIFIED}
 _RANK = {severity: rank for rank, severity in enumerate(Severity)}  # INFO lowest
-_REMEDIATION = "No action needed; this is a summary of what TERVON read."
 
 
 class RepositoryUnreadable(Exception):
@@ -103,47 +103,23 @@ def report(
         budget.skip(SkipReason.FINDING_CAP, len(ranked) - budget.max_findings)
     out = ranked[: budget.max_findings]
     inventory = ", ".join(f"{kind} {counts[kind]}" for kind in FileKind if counts.get(kind))
-    out.append(
-        _summary(
-            "code.inventory",
-            inventory or "No files",
-            "Files TERVON found in the repository, counted by kind.",
-            "TERVON counted the files in this repository by kind.",
-        )
-    )
+    out.append(_summary("code.inventory", inventory or "No files"))
     if not analysed:
-        out.append(
-            _summary(
-                "code.nothing_analysed",
-                "No source file was analysed",
-                "The repository had no source file in a supported language that TERVON could "
-                "read within its limits.",
-                "Nothing in this repository was analysed, so TERVON can tell you nothing about it.",
-            )
-        )
+        out.append(_summary("code.nothing_analysed", "No source file was analysed"))
     if budget.skipped:
         skipped = ", ".join(f"{reason} {n}" for reason, n in sorted(budget.skipped.items()))
-        out.append(
-            _summary(
-                "code.truncated",
-                f"Skipped: {skipped}",
-                "Some files were skipped or only partly read: vendored, minified, past a size, "
-                "time or parse limit, or findings past the limit were dropped. Counts are in "
-                "the evidence.",
-                "TERVON did not fully check some files: they were vendored, minified or past a "
-                "size, time or parse limit.",
-            )
-        )
+        out.append(_summary("code.truncated", f"Skipped: {skipped}"))
     return out
 
 
-def _summary(rule_id: str, evidence: str, explanation: str, plain: str) -> FindingData:
+def _summary(rule_id: str, evidence: str) -> FindingData:
+    rule = RULES[rule_id]
     return FindingData(
-        category="code",
-        severity=Severity.INFO,
+        category=rule.category,
+        severity=rule.severity,
         evidence=evidence,
-        explanation=explanation,
-        remediation=_REMEDIATION,
+        explanation=rule.explanation,
+        remediation=rule.remediation,
         rule_id=rule_id,
-        plain=plain,
+        plain=rule.plain,
     )

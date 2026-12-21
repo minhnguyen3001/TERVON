@@ -1,7 +1,9 @@
+import re
+
 import pytest
 
 from tervon.intake.types import InputType
-from tervon.verdict import NO_RULE_MATCHED, did_not_check, verdict
+from tervon.verdict import NO_RULE_MATCHED, SKIP_RULES, did_not_check, verdict
 
 P = "phishing"
 
@@ -42,9 +44,9 @@ def test_did_not_check_vocabulary_per_input_type() -> None:
     )
     extra = "Phishing in this input type is not analysed yet"
     for t in InputType:
-        expected = base + (
-            (extra,) if t in (InputType.REPOSITORY, InputType.NETWORK_CAPTURE) else ()
-        )
+        if t is InputType.REPOSITORY:
+            continue  # its own list, below
+        expected = base + ((extra,) if t is InputType.NETWORK_CAPTURE else ())
         assert did_not_check(t.value) == expected
 
 
@@ -59,3 +61,60 @@ def test_did_not_check_mentions_skipped_parts_only_when_flagged() -> None:
     assert line not in did_not_check("email")
     assert did_not_check("email", skipped=True)[-1] == line
     assert "safe" not in line.lower()
+
+
+C = "codebase"
+
+
+@pytest.mark.parametrize(
+    ("findings", "expected"),
+    [
+        ([], "no_rule_matched"),
+        ([(C, "INFO"), (C, "INFO")], "no_rule_matched"),
+        ([(C, "LOW")], "no_rule_matched"),
+        ([(C, "LOW"), (C, "LOW")], "review"),
+        ([(C, "MEDIUM")], "review"),
+        ([(C, "HIGH")], "findings"),
+        ([(C, "CRITICAL"), (C, "LOW")], "findings"),
+        ([("indicator_inventory", "CRITICAL")], "no_rule_matched"),
+    ],
+)
+def test_repository_verdict_uses_code_values(
+    findings: list[tuple[str, str]], expected: str
+) -> None:
+    assert verdict(findings, "repository") == expected
+
+
+def test_verdict_defaults_to_email_wording() -> None:
+    assert verdict([(P, "HIGH")]) == verdict([(P, "HIGH")], "email") == "dangerous"
+    for t in ("url", "page", "network_capture"):
+        assert verdict([(P, "MEDIUM")], t) == "suspicious"
+
+
+def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
+    lines = did_not_check("repository")
+    assert lines == (
+        "Known vulnerabilities in dependencies",
+        "How the code behaves when it runs",
+        "Logic and design flaws",
+        "Build and CI scripts",
+        "Binary and generated files",
+        "Anything past the size, time or file-count limits",
+    )
+    assert not any("Phishing" in line or "Threat-feed" in line for line in lines)
+    skipped = did_not_check("repository", skipped=True)
+    assert skipped == (*lines, "Parts of this input that were past a size or nesting limit")
+
+
+def test_no_safe_word_in_any_code_vocabulary() -> None:
+    from tervon.engines.codebase.rules import RULES
+
+    texts = [*did_not_check("repository", skipped=True), "findings", "review"]
+    for rule in RULES.values():
+        texts += [rule.plain, rule.explanation, rule.remediation, rule.category]
+    for text in texts:  # \b: "unsafe" in a rule's name of a weakness is allowed
+        assert not re.search(r"\bsafe\b", text, re.IGNORECASE), text
+
+
+def test_code_truncated_counts_as_skipped() -> None:
+    assert "code.truncated" in SKIP_RULES

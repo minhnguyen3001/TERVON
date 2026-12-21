@@ -17,6 +17,8 @@ describe("verdict banner", () => {
     const cases: [string, string | null, string][] = [
       ["dangerous", "This link sends you to a different site than it shows.", "This looks dangerous"],
       ["suspicious", "This message pressures you to act quickly.", "This looks suspicious"],
+      ["findings", "A high code finding.", "Serious findings"],
+      ["review", "A medium code finding.", "Findings to review"],
       ["no_rule_matched", NO_RULE, "No rule matched"],
     ];
     for (const [verdict, summary, title] of cases) {

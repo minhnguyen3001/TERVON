@@ -17,6 +17,7 @@ from tervon.core.config import get_settings
 from tervon.db.models import Analysis, AnalysisEvent, AnalysisPayload, Finding
 from tervon.db.models import Indicator as IndicatorRow
 from tervon.engines.base import AnalysisInput, Engine, EngineResult, FindingData
+from tervon.engines.codebase.rules import RULES as CODE_RULES
 from tervon.engines.phishing.rules import REMEDIATION, RULES
 from tervon.engines.registry import engines_for
 from tervon.intake.indicators import Indicator, extract_indicators
@@ -77,8 +78,24 @@ def _cut(value: str | None, limit: int) -> str | None:
 
 
 def _trusted(engine_name: str, f: FindingData) -> FindingData | None:
-    """The isolated child only picks which phishing rule fired and the evidence; severity and
-    wording come from the rules table here, and an unknown rule id is dropped."""
+    """The isolated child only picks which phishing or codebase rule fired, the evidence and
+    (for code) the location; severity and wording come from the rules table here, and an
+    unknown rule id is dropped."""
+    if engine_name == "codebase":
+        code_rule = CODE_RULES.get(f.rule_id or "")
+        if code_rule is None:
+            return None
+        return replace(
+            f,
+            severity=code_rule.severity,
+            cwe=code_rule.cwe,
+            category=code_rule.category,
+            explanation=code_rule.explanation,
+            remediation=code_rule.remediation,
+            plain=code_rule.plain,
+            confidence=None,
+            prediction=None,
+        )
     if engine_name != "phishing":
         return f
     rule = RULES.get(f.rule_id or "")
