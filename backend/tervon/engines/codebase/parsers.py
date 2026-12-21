@@ -120,8 +120,9 @@ def parse_bounded(
     language: str, source: bytes, max_seconds: float, halt: Callable[[], bool]
 ) -> tree_sitter.Tree | None:
     """Parse `source`, or return None if it would cost more than `max_seconds`, more memory than
-    the address-space limit leaves free (Linux), or `halt()` returns True. Never raises for the
-    input's content."""
+    the address-space limit leaves free (Linux), or `halt()` returns True. This is a heuristic on
+    samples taken from the start of the file: a benign prefix followed by a hostile tail is NOT
+    caught and can end the child (engine crash, fail closed). Needs crash-bisect in the runner."""
     parser = get_parser(language)
     limit = _as_limit()
     start = time.monotonic()
