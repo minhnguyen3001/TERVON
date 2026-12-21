@@ -14,6 +14,7 @@ class SkipReason(StrEnum):
     MINIFIED = "minified"
     PARSE_ERROR = "parse_error"
     PARSE_LIMIT = "parse_limit"
+    RULE_CAP = "rule_cap"
     SECRET_CAP = "secret_cap"
     VENDOR = "vendor"
 

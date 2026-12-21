@@ -7,6 +7,7 @@ import re
 import sys
 import time
 import zipfile
+from collections.abc import Callable
 
 import pytest
 
@@ -269,3 +270,52 @@ def test_worst_case_repository_in_strict_child() -> None:
     assert re.fullmatch(
         r"Skipped: long_line 2, parse_limit [1-9]\d*", stats["findings"]["code.truncated"]
     )
+
+
+_PY_UNIT = b"""import os, subprocess, yaml, hashlib, tempfile, pickle, requests
+def handler(request, cur, app, url):
+    os.system("ls -l")
+    eval("1 + 1")
+    subprocess.run("ls", shell=True)
+    data = yaml.load(request.body, Loader=yaml.SafeLoader)
+    obj = pickle.loads(b"N.")
+    cur.execute("SELECT * FROM t WHERE id = %s", (request.id,))
+    digest = hashlib.sha256(data).hexdigest()
+    requests.get(url, verify=True)
+    app.run(debug=False)
+    fd, name = tempfile.mkstemp()
+    return {"ok": True, "items": [x.strip() for x in name.split(",")], "o": obj, "d": digest}
+"""
+
+
+def _python_heavy_repository() -> bytes:
+    # 1000 Python files of about 49 KB, each naming every rule's trigger words (so no rule is
+    # skipped by its word filter) in safe-shaped calls, plus one os.system(cmd) line.
+    body = _PY_UNIT * (49_000 // len(_PY_UNIT)) + b"os.system(cmd)\n"
+    files = {f"repo/src/m{i:03d}.py": body for i in range(1000)}
+    assert 45 * MB < sum(len(d) for d in files.values()) <= 50 * MB
+    return _zip(files)
+
+
+@linux_only
+@pytest.mark.parametrize("build", [_worst_case_repository, _python_heavy_repository])
+def test_worst_cases_with_python_rules_in_strict_child(build: Callable[[], bytes]) -> None:
+    data = build()
+    t0 = time.perf_counter()
+    result = run_isolated(
+        "t_codebase_measured", _item(data), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    seconds = time.perf_counter() - t0
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, {build.__name__}: "
+        f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
+        f"peak RSS {stats['rss_peak'] / MB:.1f} MB, truncated: {truncated}"
+    )
+    assert seconds < 30 and stats["rss_peak"] < 512 * MB
+    if build is _python_heavy_repository:
+        # 1000 kept hits, 300 listed. Under heavy load the deadline may cut files: then fewer.
+        cap = re.search(r"finding_cap (\d+)", truncated)
+        assert cap is not None and int(cap[1]) <= 700
+        assert "deadline" in truncated or int(cap[1]) == 700

@@ -47,10 +47,13 @@ RULES: dict[str, Rule] = {
         "code",
         "Some files were skipped or only partly read. Counts are in the evidence, by reason: "
         "vendor and minified files (not read); deadline, file_too_large and parse_limit files "
-        "(past a time, size or parse limit); parse_error files (read with syntax errors); "
+        "(past a time, size or parse limit; deadline also counts a file whose rules were stopped); "
+        "parse_error files (read with syntax errors; rules ran on the parts that parsed); "
         "long_line lines (scanned for secrets only in their first 10,000 characters); "
         "secret_cap possible secrets (matches in one file past the per-file limit, never "
-        "examined, so some may be secrets); finding_cap findings (found but not listed, past "
+        "examined, so some may be secrets); rule_cap matches (matches of one code rule in one "
+        "file past its limit of 20 findings or 1,000 matches looked at, never examined, so some "
+        "may be findings); finding_cap findings (found but not listed, past "
         "the limit of listed findings).",
         _SUMMARY_FIX,
         "TERVON did not fully check some files or lines, or did not list every finding: some "
@@ -100,4 +103,112 @@ RULES |= {
         severity=_ONE_LOWER[rule.severity], plain=rule.plain + _IN_TEST_PATH
     )
     for rule_id, rule in _SECRETS.items()
+}
+
+
+_PY_LIMITS = (
+    " TERVON matches the call as written in one line of Python, with the file's imports "
+    "resolved; it does not follow values across lines or files, renamed functions or indirect "
+    "calls, and it did not run the code."
+)
+
+
+def _code(severity: Severity, cwe: str, explanation: str, remediation: str, plain: str) -> Rule:
+    return Rule(severity, cwe, "code", explanation + _PY_LIMITS, remediation, plain)
+
+
+RULES |= {
+    "py.eval_exec": _code(
+        Severity.HIGH,
+        "CWE-95",
+        "eval or exec is called on a value that is not fixed text. If any part of that value "
+        "comes from outside, an attacker can run their own Python code.",
+        "Do not run text as code. Parse the data you need (for example with json or "
+        "ast.literal_eval) or map allowed names to functions.",
+        "TERVON found code that runs a changing piece of text as Python code.",
+    ),
+    "py.os_system": _code(
+        Severity.HIGH,
+        "CWE-78",
+        "os.system or os.popen runs a command line built from a value that is not fixed text. "
+        "If any part of it comes from outside, an attacker can add their own commands.",
+        "Run the program with subprocess and a list of arguments, without a shell, and check "
+        "every argument against what you expect.",
+        "TERVON found code that runs a system command built from changing text.",
+    ),
+    "py.subprocess_shell": _code(
+        Severity.HIGH,
+        "CWE-78",
+        "A command is run through the shell (shell=True) and the command is not fixed text. "
+        "If any part of it comes from outside, an attacker can add their own commands.",
+        "Pass the command as a list of arguments without shell=True, and check every argument "
+        "against what you expect.",
+        "TERVON found code that runs a changing command through the system shell.",
+    ),
+    "py.pickle_load": _code(
+        Severity.HIGH,
+        "CWE-502",
+        "pickle or marshal reads data that is not fixed in the code. Loading pickle data from "
+        "an untrusted source can run an attacker's code; marshal is not meant for untrusted "
+        "data either.",
+        "Use a data-only format such as JSON for anything that can come from outside, or sign "
+        "the data and check the signature before loading it.",
+        "TERVON found code that loads pickle or marshal data, which can run code if the data "
+        "comes from an attacker.",
+    ),
+    "py.yaml_unsafe_load": _code(
+        Severity.HIGH,
+        "CWE-502",
+        "yaml.load or yaml.unsafe_load is called without yaml.SafeLoader, yaml.CSafeLoader or "
+        "yaml.BaseLoader. Other loaders can build arbitrary Python objects from the document, "
+        "which can run an attacker's code. (PyYAML 6 refuses yaml.load without a Loader; older "
+        "versions accept it.)",
+        "Use yaml.safe_load, or pass Loader=yaml.SafeLoader.",
+        "TERVON found code that reads YAML in a way that can create any Python object.",
+    ),
+    "py.sql_concat": _code(
+        Severity.HIGH,
+        "CWE-89",
+        "A database query passed to execute is built by joining text (+, %, an f-string or "
+        ".format). If any part comes from outside, an attacker can change the query.",
+        "Use placeholders and pass the values separately, for example "
+        'cursor.execute("SELECT ... WHERE id = %s", (value,)).',
+        "TERVON found a database query built by joining text, which can allow SQL injection.",
+    ),
+    "py.weak_hash": _code(
+        Severity.MEDIUM,
+        "CWE-327",
+        "hashlib.md5 or hashlib.sha1 is used. Both are broken for security uses such as "
+        "passwords, signatures or integrity checks. Calls marked usedforsecurity=False are not "
+        "reported.",
+        "Use hashlib.sha256 or stronger; for passwords use a password hash such as "
+        "hashlib.scrypt, bcrypt or argon2.",
+        "TERVON found a weak hash function (MD5 or SHA-1).",
+    ),
+    "py.tls_verify_off": _code(
+        Severity.HIGH,
+        "CWE-295",
+        "A call passes verify=False, which usually turns off checking of the server's TLS "
+        "certificate. Anyone on the network path can then read or change the traffic.",
+        "Remove verify=False. For a private certificate authority, pass the path of its "
+        "certificate bundle as verify.",
+        "TERVON found a connection that does not check the server's certificate.",
+    ),
+    "py.flask_debug": _code(
+        Severity.MEDIUM,
+        "CWE-489",
+        "A run(...) call passes debug=True. In Flask and similar frameworks the debugger lets "
+        "anyone who can reach it run code on the server.",
+        "Turn debug mode off outside your own machine, for example from an environment "
+        "setting that is off by default.",
+        "TERVON found an app started in debug mode.",
+    ),
+    "py.tempfile_mktemp": _code(
+        Severity.LOW,
+        "CWE-377",
+        "tempfile.mktemp returns a file name without creating the file, so another program "
+        "can create that file first.",
+        "Use tempfile.mkstemp or tempfile.NamedTemporaryFile, which create the file at once.",
+        "TERVON found an old way of making temporary file names that others can race.",
+    ),
 }

@@ -55,7 +55,7 @@ def parse(language: str, source: bytes) -> tree_sitter.Tree:
 # (found with rfind; a plain cut if there is none), then that real tail.
 # Total work is about 4/3 of one full parse.
 _FIRST_STAGE = 1024
-_CHUNK = 65_536
+_CHUNK = 256  # small: a query predicate reads each node's text through this reader again
 _MAX_US_PER_BYTE = 1.5
 _MIN_STAGE_S = 0.005  # below this a stage's time is noise
 _MEMORY_MARGIN = 64 * 2**20  # kept free under RLIMIT_AS for the reply and the rest of the run

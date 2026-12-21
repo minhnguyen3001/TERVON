@@ -30,6 +30,9 @@ _CODE_DID_NOT_CHECK = (
     "Encoded or split secrets",
     "Secrets in version-control history",
     "Files in build, dist, target and other vendored folders",
+    "Code security rules for languages other than Python",
+    "Values followed across lines, functions or files",
+    "Renamed or indirect calls (such as a function renamed on import)",
 )
 SKIPPED = "Parts of this input that were past a size or nesting limit"
 SKIP_RULES = ("email.truncated", "engine.truncated", "code.truncated")
