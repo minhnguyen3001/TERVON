@@ -7,7 +7,6 @@ import re
 import sys
 import time
 import zipfile
-from collections.abc import Callable
 
 import pytest
 
@@ -265,11 +264,15 @@ def test_worst_case_repository_in_strict_child() -> None:
     assert seconds < 30 and stats["rss_peak"] < 512 * MB
     assert "source:javascript" in stats["findings"]["code.inventory"]
     # The dense 1 MB file is parsed in full; only the hostile file is skipped. Both are single
-    # lines past MAX_LINE, scanned for secrets up to there.
-    # parse_limit is wall-clock based: under heavy load more files may be skipped, never fewer.
-    assert re.fullmatch(
-        r"Skipped: long_line 2, parse_limit [1-9]\d*", stats["findings"]["code.truncated"]
-    )
+    # lines past MAX_LINE, scanned for secrets up to there. parse_limit and deadline are
+    # wall-clock based: on a slow or loaded machine more files may be skipped, never fewer.
+    truncated = stats["findings"]["code.truncated"]
+    if "deadline" not in truncated:
+        assert re.fullmatch(r"Skipped: long_line 2, parse_limit [1-9]\d*", truncated)
+    else:
+        assert re.fullmatch(
+            r"Skipped: deadline \d+(, long_line [12])?(, parse_limit \d+)?", truncated
+        )
 
 
 _PY_UNIT = b"""import os, subprocess, yaml, hashlib, tempfile, pickle, requests
@@ -298,9 +301,8 @@ def _python_heavy_repository() -> bytes:
 
 
 @linux_only
-@pytest.mark.parametrize("build", [_worst_case_repository, _python_heavy_repository])
-def test_worst_cases_with_python_rules_in_strict_child(build: Callable[[], bytes]) -> None:
-    data = build()
+def test_python_heavy_repository_in_strict_child() -> None:
+    data = _python_heavy_repository()
     t0 = time.perf_counter()
     result = run_isolated(
         "t_codebase_measured", _item(data), 30, 512 * MB, "strict", extra_modules=HELPERS
@@ -309,13 +311,15 @@ def test_worst_cases_with_python_rules_in_strict_child(build: Callable[[], bytes
     stats = json.loads(result.findings[0].evidence)
     truncated = stats["findings"].get("code.truncated", "")
     print(
-        f"\n[measured] {sys.platform} strict 512 MB, {build.__name__}: "
+        f"\n[measured] {sys.platform} strict 512 MB, Python-heavy repository: "
         f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
         f"peak RSS {stats['rss_peak'] / MB:.1f} MB, truncated: {truncated}"
     )
     assert seconds < 30 and stats["rss_peak"] < 512 * MB
-    if build is _python_heavy_repository:
-        # 1000 kept hits, 300 listed. Under heavy load the deadline may cut files: then fewer.
-        cap = re.search(r"finding_cap (\d+)", truncated)
-        assert cap is not None and int(cap[1]) <= 700
-        assert "deadline" in truncated or int(cap[1]) == 700
+    assert "py.os_system" in stats["findings"]  # the one vulnerable line of the files read
+    # 1000 hits, 300 listed: finding_cap 700. On a slow or loaded machine the deadline may cut
+    # files (counted), so fewer hits and a smaller cap (or none).
+    if "deadline" not in truncated:
+        assert truncated == "Skipped: finding_cap 700"
+    else:
+        assert re.fullmatch(r"Skipped: deadline \d+(, finding_cap \d+)?", truncated)

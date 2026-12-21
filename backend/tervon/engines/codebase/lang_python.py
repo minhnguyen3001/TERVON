@@ -2,10 +2,11 @@
 
 A call is matched by the last part of its name in the query, then by its full name in Python,
 with the file's imports resolved: `import x.y as z`, `from x import name` and
-`from x import name as alias`. NOT detected: an imported function renamed with `as` (its new name
-is not looked for), indirect calls (`f = os.system; f(x)`, getattr), names rebound after import,
-a query or command built on an earlier line, `shell=True` given before the command,
-`hashlib.new("md5")`, `verify = False` set on a session.
+`from x import name as alias`. NOT detected: an imported function renamed with `as` (its new
+name is not looked for), `from x import *`, relative imports (`from .m import n`), indirect
+calls (`f = os.system; f(x)`, getattr), names rebound after import, a query or command built on
+an earlier line, `shell=True` given before the command, `hashlib.new("md5")`, `verify = False`
+set on a session.
 """
 
 from collections.abc import Callable

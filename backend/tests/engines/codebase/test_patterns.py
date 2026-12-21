@@ -123,3 +123,25 @@ def test_deadline_while_checking_matches_keeps_what_was_found_and_counts_the_fil
     budget = _ExpiresAfter(query_checks + 3)
     assert [line for _, line, _ in _run(b"x()\n" * 10, [CALL_X], budget)] == [1, 2, 3]
     assert budget.skipped == {"deadline": 1}
+
+
+def test_secret_across_the_snippet_cut_hides_the_line() -> None:
+    generic = b"x(a);" + b" " * 160 + b"password='Zx9fK2mQ8vLp4RtWabcdefgh1234'\n"
+    typed = b"x(a);" + b" " * 185 + b"AKIAABCDEFGHIJKLMNOP\n"  # the key is cut mid-token at 200
+    for source in (generic, typed):
+        ((_, _, snippet),) = _run(source, [CALL_X], Budget(60))
+        assert snippet == "(line not shown: it may hold a secret)"
+
+
+def test_combined_queries_compiled_per_process_are_bounded() -> None:
+    from itertools import combinations
+
+    from tervon.engines.codebase import patterns
+    from tervon.engines.codebase.lang_python import RULES as PY_RULES
+
+    words = [r.words[0] for r in PY_RULES]
+    for n in range(1, 4):
+        for subset in combinations(words, n):  # 175 different word subsets
+            source = ("\n".join(f"{w}()" for w in subset) + "\n").encode()
+            run_rules("python", parse("python", source), source, PY_RULES, Budget(60))
+    assert len(patterns._COMBINED) <= patterns.MAX_COMBINED + 1

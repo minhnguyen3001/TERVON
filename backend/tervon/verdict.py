@@ -32,7 +32,7 @@ _CODE_DID_NOT_CHECK = (
     "Files in build, dist, target and other vendored folders",
     "Code security rules for languages other than Python",
     "Values followed across lines, functions or files",
-    "Renamed or indirect calls (such as a function renamed on import)",
+    "Renamed or indirect calls, star imports and relative imports",
 )
 SKIPPED = "Parts of this input that were past a size or nesting limit"
 SKIP_RULES = ("email.truncated", "engine.truncated", "code.truncated")

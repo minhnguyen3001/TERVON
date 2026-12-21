@@ -121,29 +121,36 @@ RULES |= {
     "py.eval_exec": _code(
         Severity.HIGH,
         "CWE-95",
-        "eval or exec is called on a value that is not fixed text. If any part of that value "
+        "eval or exec is called on text that is not written out in full in the call (a name, "
+        "an expression or a formatted string; TERVON does not check what a name holds). If "
+        "any part of that value "
         "comes from outside, an attacker can run their own Python code.",
         "Do not run text as code. Parse the data you need (for example with json or "
         "ast.literal_eval) or map allowed names to functions.",
-        "TERVON found code that runs a changing piece of text as Python code.",
+        "TERVON found code that runs text as Python code, where the text is not written out in "
+        "full in the call.",
     ),
     "py.os_system": _code(
         Severity.HIGH,
         "CWE-78",
-        "os.system or os.popen runs a command line built from a value that is not fixed text. "
+        "os.system or os.popen runs a command line that is not written out in full in the call "
+        "(a name, an expression or a formatted string; TERVON does not check what a name "
+        "holds). "
         "If any part of it comes from outside, an attacker can add their own commands.",
         "Run the program with subprocess and a list of arguments, without a shell, and check "
         "every argument against what you expect.",
-        "TERVON found code that runs a system command built from changing text.",
+        "TERVON found code that runs a system command that is not written out in full in the call.",
     ),
     "py.subprocess_shell": _code(
         Severity.HIGH,
         "CWE-78",
-        "A command is run through the shell (shell=True) and the command is not fixed text. "
+        "A command is run through the shell (shell=True) and the command is not written out in "
+        "full in the call (TERVON does not check what a name holds). "
         "If any part of it comes from outside, an attacker can add their own commands.",
         "Pass the command as a list of arguments without shell=True, and check every argument "
         "against what you expect.",
-        "TERVON found code that runs a changing command through the system shell.",
+        "TERVON found code that runs a command through the system shell, where the command is "
+        "not written out in full in the call.",
     ),
     "py.pickle_load": _code(
         Severity.HIGH,
@@ -169,11 +176,13 @@ RULES |= {
     "py.sql_concat": _code(
         Severity.HIGH,
         "CWE-89",
-        "A database query passed to execute is built by joining text (+, %, an f-string or "
+        "The first argument of a method named execute, executemany or executescript (on any "
+        "object, usually a database cursor) is built by joining text (+, %, an f-string or "
         ".format). If any part comes from outside, an attacker can change the query.",
         "Use placeholders and pass the values separately, for example "
         'cursor.execute("SELECT ... WHERE id = %s", (value,)).',
-        "TERVON found a database query built by joining text, which can allow SQL injection.",
+        "TERVON found what looks like a database query built by joining text, which can allow "
+        "SQL injection.",
     ),
     "py.weak_hash": _code(
         Severity.MEDIUM,

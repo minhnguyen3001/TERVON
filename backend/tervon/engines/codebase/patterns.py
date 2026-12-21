@@ -3,7 +3,7 @@
 A rule's query captures the reported node as `@hit`; its #eq? and #any-of? predicates match
 names (tests pin that they filter in the pinned tree-sitter). Optional captures checked here:
 - `@nonliteral`: the match is dropped when this node (a keyword argument's value) is a plain
-  literal (no identifier inside);
+  literal: no identifier inside, not counting attribute names (`'a {}'.format('b')`);
 - `@callee`: with `calls` set, the callee's dotted name, after the file's Resolver (import
   aliases), must be one of `calls`.
 `exempt(hit, source, resolve)` may drop a match. With `words` set, the rule is only run on a
@@ -22,13 +22,13 @@ shown.
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
-from functools import cache, lru_cache
+from functools import cache
 from typing import NamedTuple
 
 import tree_sitter
 
 from tervon.engines.codebase.budget import Budget, SkipReason
-from tervon.engines.codebase.files import _HIDDEN
+from tervon.engines.codebase.files import HIDDEN, clean_text
 from tervon.engines.codebase.parsers import get_parser
 from tervon.engines.codebase.secrets import RawHit, scan_secrets
 
@@ -38,6 +38,7 @@ SNIPPET = 200
 _WALK = 2000  # nodes looked at to tell a literal; past it the node counts as non-literal
 _LONG = 100  # a hit this many bytes into its line is shown from the hit
 _SECRET_LINE = "(line not shown: it may hold a secret)"
+_SECRET_WINDOW = 4096  # bytes of the line checked for secrets (a longer token past it is not)
 _DOTTED = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*")
 
 Node = tree_sitter.Node
@@ -104,6 +105,9 @@ def _literal(node: Node | None) -> bool:
         current = stack.pop()
         if current.type == "identifier":
             return False
+        if current.type == "attribute":  # `'a'.strip`: the attribute's own name is not a value
+            stack.extend(n for n in (current.child_by_field_name("object"),) if n is not None)
+            continue
         stack.extend(current.children)
     return False
 
@@ -112,22 +116,29 @@ def _snippet(source: bytes, start: int) -> str:
     line_start = source.rfind(b"\n", 0, start) + 1
     if start - line_start > _LONG:
         line_start = start
-    end = source.find(b"\n", line_start, line_start + 4 * SNIPPET)
-    raw = source[line_start : end if end >= 0 else line_start + 4 * SNIPPET]
-    text = "".join(
-        " " if unicodedata.category(c) in _HIDDEN else c for c in raw.decode("utf-8", "replace")
-    )
-    text = text.strip()[:SNIPPET].rstrip()
-    return _SECRET_LINE if scan_secrets("", text) else text
+    end = source.find(b"\n", line_start, line_start + _SECRET_WINDOW)
+    line = source[line_start : end if end >= 0 else line_start + _SECRET_WINDOW]
+    raw = line.decode("utf-8", "replace")
+    # Checked on the line past the cut, raw and without hidden characters: if in doubt, hide.
+    dropped = "".join(c for c in raw if unicodedata.category(c) not in HIDDEN)
+    if scan_secrets("", raw) or scan_secrets("", dropped):
+        return _SECRET_LINE
+    return clean_text(raw, SNIPPET)
 
 
-@lru_cache(maxsize=256)
+MAX_COMBINED = 16  # word-filtered rule sets compiled per process; past it, all the rules run
+_COMBINED: dict[tuple[str, tuple[str, ...]], tuple[str, tuple[int, ...]]] = {}
+
+
 def _combined(language: str, queries: tuple[str, ...]) -> tuple[str, tuple[int, ...]]:
     """The queries as one (one walk of the tree), and each pattern's query index."""
-    owner: list[int] = []
-    for i, query in enumerate(queries):
-        owner += [i] * compiled(language, query).pattern_count
-    return "\n".join(queries), tuple(owner)
+    key = (language, queries)
+    if key not in _COMBINED:
+        owner: list[int] = []
+        for i, query in enumerate(queries):
+            owner += [i] * compiled(language, query).pattern_count
+        _COMBINED[key] = "\n".join(queries), tuple(owner)
+    return _COMBINED[key]
 
 
 class Resolver(NamedTuple):
@@ -148,15 +159,15 @@ def run_rules(
 ) -> list[RawHit]:
     """Hits in line order (one per rule per line). Without a resolver, names are taken as
     written."""
-    rules = [
-        rule
-        for rule in rules
-        if rule.language == language
-        and (not rule.words or any(w.encode() in source for w in rule.words))
-    ]
+    every = [rule for rule in rules if rule.language == language]
+    rules = [r for r in every if not r.words or any(w.encode() in source for w in r.words)]
     if not rules:
         return []
     first = (resolver.query,) if resolver else ()
+    if (language, first + tuple(r.query for r in rules)) not in _COMBINED and (
+        len(_COMBINED) >= MAX_COMBINED
+    ):
+        rules = every  # bounds what crafted files can make this process compile
     query, owner = _combined(language, first + tuple(rule.query for rule in rules))
     matches = _bounded_matches(language, query, tree.root_node, budget)
     if matches is None:

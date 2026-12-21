@@ -111,7 +111,7 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
         "Files in build, dist, target and other vendored folders",
         "Code security rules for languages other than Python",
         "Values followed across lines, functions or files",
-        "Renamed or indirect calls (such as a function renamed on import)",
+        "Renamed or indirect calls, star imports and relative imports",
     )
     assert not any("Phishing" in line or "Threat-feed" in line for line in lines)
     skipped = did_not_check("repository", skipped=True)

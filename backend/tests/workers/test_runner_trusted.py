@@ -78,3 +78,11 @@ def test_codebase_file_path_is_sanitised_by_the_runner() -> None:
     forged = replace(_child("code.inventory"), file_path="/../a/‮b\x1b.py")
     pinned = _trusted("codebase", forged)
     assert pinned is not None and pinned.file_path == "a/b.py"
+
+
+def test_codebase_evidence_is_cut_and_cleaned_by_the_runner() -> None:
+    forged = replace(_child("py.eval_exec"), evidence="eval(x)\u202e\x1b[31m" + "a" * 1000)
+    pinned = _trusted("codebase", forged)
+    assert pinned is not None and len(pinned.evidence) == 400
+    assert pinned.evidence.startswith("eval(x)") and "\u202e" not in pinned.evidence
+    assert "\x1b" not in pinned.evidence

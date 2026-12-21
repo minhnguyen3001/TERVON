@@ -6,7 +6,7 @@ from enum import StrEnum
 from pathlib import PurePosixPath
 
 MAX_SHOWN_PATH = 256
-_HIDDEN = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}  # unicodedata categories dropped from paths
+HIDDEN = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}  # unicodedata categories never shown
 
 
 class FileKind(StrEnum):
@@ -89,9 +89,16 @@ def display_path(path: str) -> str:
     """An in-zip path made fit for a finding: control, format (bidi, zero-width) and line or
     paragraph separator characters dropped; no empty, `.`, `..` or drive parts, so never
     absolute; at most MAX_SHOWN_PATH characters (the tail, which holds the file name, is kept)."""
-    kept = "".join(c for c in path if unicodedata.category(c) not in _HIDDEN)
+    kept = "".join(c for c in path if unicodedata.category(c) not in HIDDEN)
     parts = [p for p in kept.replace("\\", "/").split("/") if p not in ("", ".", "..")]
     if parts and len(parts[0]) == 2 and parts[0][1] == ":":
         parts = parts[1:]  # a Windows drive such as C:
     shown = "/".join(parts) or "(unnamed)"
     return shown if len(shown) <= MAX_SHOWN_PATH else "..." + shown[3 - MAX_SHOWN_PATH :]
+
+
+def clean_text(text: str, limit: int) -> str:
+    """`text` with control, format (bidi, zero-width) and separator characters as spaces,
+    trimmed, at most `limit` characters."""
+    shown = "".join(" " if unicodedata.category(c) in HIDDEN else c for c in text[: 4 * limit])
+    return shown.strip()[:limit].rstrip()

@@ -181,6 +181,8 @@ NOT_DETECTED = [
     "import subprocess\nsubprocess.run(shell=True, args=cmd)\n",  # shell=True given first
     "import hashlib\nhashlib.new('md5')\n",
     "import requests\ns = requests.Session()\ns.verify = False\n",
+    "from os import *\nsystem(cmd)\n",  # star import
+    "from .compat import loads\nloads(data)\n",  # relative import (may re-export pickle)
 ]
 
 
@@ -220,3 +222,11 @@ def test_keyword_rules_need_the_named_keyword_and_method() -> None:
     assert _hits("import requests\nrequests.get(url, stream=False)\n") == []
     assert _hits("app.run(threaded=True)\napp.start(debug=True)\n") == []
     assert _hits("cur.fetch('SELECT ' + x)\n") == []
+
+
+def test_literal_receivers_and_attribute_names_are_literal() -> None:
+    assert _hits("cur.execute('select {}'.format('a'))\n") == []
+    assert _hits("eval('1 + 1'.strip())\n") == []
+    assert _hits("cur.execute('select {}'.format(name))\n") == [("py.sql_concat", 1)]
+    assert _hits("eval(code.strip())\n") == [("py.eval_exec", 1)]
+    assert _hits("eval('x'.a.b)\n") == [] and _hits("eval(a.b.c)\n") == [("py.eval_exec", 1)]
