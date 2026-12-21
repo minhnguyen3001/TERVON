@@ -266,6 +266,9 @@ def analyze_samples(s: Smoke) -> str:
             check(a["verdict"] == "no_rule_matched", f"clean-email verdict {a['verdict']}")
         elif a["input_type"] in ("email", "url"):
             check("phishing" in engines, f"no phishing finding for sample {sample['id']}")
+        elif a["input_type"] == "repository":  # the codebase engine must really run too
+            secrets = {f["rule_id"] for f in a["findings"] if f["engine"] == "codebase"}
+            check("secret.aws_access_key" in secrets, f"no secret finding for {sample['id']}")
         findings += len(a["findings"])
     took = time.monotonic() - started
     return (

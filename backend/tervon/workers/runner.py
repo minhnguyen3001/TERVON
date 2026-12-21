@@ -17,6 +17,7 @@ from tervon.core.config import get_settings
 from tervon.db.models import Analysis, AnalysisEvent, AnalysisPayload, Finding
 from tervon.db.models import Indicator as IndicatorRow
 from tervon.engines.base import AnalysisInput, Engine, EngineResult, FindingData
+from tervon.engines.codebase.files import display_path
 from tervon.engines.codebase.rules import RULES as CODE_RULES
 from tervon.engines.phishing.rules import REMEDIATION, RULES
 from tervon.engines.registry import engines_for
@@ -95,6 +96,7 @@ def _trusted(engine_name: str, f: FindingData) -> FindingData | None:
             plain=code_rule.plain,
             confidence=None,
             prediction=None,
+            file_path=None if f.file_path is None else display_path(f.file_path),
         )
     if engine_name != "phishing":
         return f

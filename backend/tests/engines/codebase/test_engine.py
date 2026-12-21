@@ -117,7 +117,7 @@ def test_limits_and_skips_are_counted() -> None:
 def test_parse_errors_are_counted_not_treated_as_clean() -> None:
     repo = {"deep.js": b"(" * 10_000 + b")" * 10_000, "bad.py": b"def f(:\n", "ok.go": HELLO["go"]}
     rules = _by_rule(CodebaseEngine().analyze(_item(_zip(repo))).findings)
-    assert rules["code.truncated"].evidence == "Skipped: parse_error 2"
+    assert rules["code.truncated"].evidence == "Skipped: long_line 1, parse_error 2"  # deep.js
 
 
 def _f(severity: Severity, n: int) -> FindingData:
@@ -189,7 +189,8 @@ def test_hostile_sources_are_skipped_and_counted_rest_analysed() -> None:
     rules = _by_rule(CodebaseEngine().analyze(_item(_zip(repo))).findings)
     seconds = time.perf_counter() - t0
     print(f"\n[measured] {sys.platform} in-process, {len(HOSTILE)} hostile files: {seconds:.2f} s")
-    assert rules["code.truncated"].evidence == f"Skipped: parse_limit {len(HOSTILE)}"
+    n = len(HOSTILE)  # each is one line past MAX_LINE, so also counted as long_line
+    assert rules["code.truncated"].evidence == f"Skipped: long_line {n}, parse_limit {n}"
     assert "code.nothing_analysed" not in rules  # ok.go was analysed
     assert seconds < 10
 
@@ -205,7 +206,8 @@ def test_hostile_sources_in_strict_child() -> None:
         f"\n[measured] {sys.platform} strict 512 MB, {len(HOSTILE)} hostile files: "
         f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB"
     )
-    assert stats["findings"]["code.truncated"] == f"Skipped: parse_limit {len(HOSTILE)}"
+    n = len(HOSTILE)
+    assert stats["findings"]["code.truncated"] == f"Skipped: long_line {n}, parse_limit {n}"
     assert "code.nothing_analysed" not in stats["findings"]
 
 
@@ -260,5 +262,6 @@ def test_worst_case_repository_in_strict_child() -> None:
     )
     assert seconds < 30 and stats["rss_peak"] < 512 * MB
     assert "source:javascript" in stats["findings"]["code.inventory"]
-    # The dense 1 MB file is parsed in full; only the hostile file is skipped.
-    assert stats["findings"]["code.truncated"] == "Skipped: parse_limit 1"
+    # The dense 1 MB file is parsed in full; only the hostile file is skipped. Both are single
+    # lines past MAX_LINE, scanned for secrets up to there.
+    assert stats["findings"]["code.truncated"] == "Skipped: long_line 2, parse_limit 1"

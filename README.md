@@ -17,13 +17,16 @@ includes:
   pasted-page structure (4). It reports a verdict in plain words; it never says "safe": when no
   rule matches it says "No rule matched" and lists what TERVON did not check
 - the **indicator inventory** engine, which lists the indicators found in the input
+- the **codebase** engine, which reads an uploaded repository zip (never runs it), lists its
+  files and looks for secrets written in its text files (shown masked)
 - demo sessions (protected by a proof-of-work), accounts and API keys, synthetic samples, and a
   dashboard (Overview, Analyze, Samples, About) with a per-request Content-Security-Policy
 - a **Chrome plug-in** (`apps/extension`) that sends one cleaned address, and only on request
   the page's form and link structure, for a check
 
-**No codebase or network detection engines exist yet.** The rules are hand-written heuristics:
-they can miss real phishing and can flag legitimate pages. TERVON makes no claims about
+**No network detection engine and no code security rules other than secrets exist yet.** The
+rules are hand-written heuristics: they can miss real phishing or secrets and can flag
+legitimate pages or placeholder values. TERVON makes no claims about
 detection accuracy or performance.
 
 ## Do not upload private material

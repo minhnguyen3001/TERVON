@@ -227,6 +227,22 @@ def test_clean_sample_has_no_phishing_findings_and_verdict_no_rule_matched(
     assert done["did_not_check"]
 
 
+def test_repository_sample_finds_its_synthetic_secrets(
+    owner: TestClient, db_engine: Engine
+) -> None:
+    done = _analyze(owner, db_engine, "fake-repository")
+    found = {
+        (f["rule_id"], f["file_path"], f["line_start"], f["evidence"])
+        for f in done["findings"]
+        if f["engine"] == "codebase" and f["file_path"]
+    }
+    assert found == {
+        ("secret.aws_access_key", "config.py", 2, "AKIA... (20 chars)"),
+        ("secret.generic_assignment", "config.py", 3, "not-... (19 chars)"),
+    }
+    assert done["verdict"] == "findings"
+
+
 def test_viewer_cannot_analyze_a_sample(client: TestClient, db: Session) -> None:
     org_id = register(client)["org_id"]
     db.add(

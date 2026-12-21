@@ -38,16 +38,62 @@ RULES: dict[str, Rule] = {
         "The repository had no source file in a supported language that TERVON could read "
         "within its limits.",
         _SUMMARY_FIX,
-        "Nothing in this repository was analysed, so TERVON can tell you nothing about it.",
+        "No source file in a supported language was analysed, so TERVON can tell you little "
+        "about this code.",
     ),
     "code.truncated": Rule(
         Severity.INFO,
         None,
         "code",
         "Some files were skipped or only partly read: vendored, minified, past a size, time or "
-        "parse limit, or findings past the limit were dropped. Counts are in the evidence.",
+        "parse limit, lines past 10,000 characters were scanned for secrets only up to there, or "
+        "findings past the limit were dropped. Counts are in the evidence.",
         _SUMMARY_FIX,
         "TERVON did not fully check some files: they were vendored, minified or past a size, "
         "time or parse limit.",
     ),
+}
+
+
+_SECRET_FIX = (
+    "Treat it as exposed: revoke or rotate it, remove it from the code and its history, and load "
+    "it at run time from a secret store or an environment variable."
+)
+
+
+def _secret(severity: Severity, what: str, cwe: str = "CWE-798") -> Rule:
+    return Rule(
+        severity,
+        cwe,
+        "secrets",
+        f"What looks like {what} is written in the file. Anyone who can read the repository, "
+        "or any copy of it, can use it. TERVON did not test whether it works.",
+        _SECRET_FIX,
+        f"TERVON found what looks like {what} written in the code.",
+    )
+
+
+_SECRETS = {
+    "secret.private_key": _secret(Severity.CRITICAL, "a private key", "CWE-321"),
+    "secret.aws_access_key": _secret(Severity.HIGH, "an AWS access key"),
+    "secret.github_token": _secret(Severity.HIGH, "a GitHub token"),
+    "secret.slack_token": _secret(Severity.HIGH, "a Slack token"),
+    "secret.stripe_key": _secret(Severity.HIGH, "a live Stripe secret key"),
+    "secret.google_api_key": _secret(Severity.HIGH, "a Google API key"),
+    "secret.jwt": _secret(Severity.MEDIUM, "a JSON Web Token"),
+    "secret.generic_assignment": _secret(
+        Severity.MEDIUM, "a password, token or API key set to a fixed value"
+    ),
+}
+_ONE_LOWER = dict(zip(list(Severity)[1:], list(Severity)[:-1], strict=True))
+_IN_TEST_PATH = " It is in a test, fixture, example or docs folder, so it may be a placeholder."
+
+RULES |= _SECRETS
+# The lowered twin the engine picks for a file under a test, fixture, example or docs folder
+# (secrets.py adds the suffix); pinned like any other rule.
+RULES |= {
+    f"{rule_id}.test_path": rule._replace(
+        severity=_ONE_LOWER[rule.severity], plain=rule.plain + _IN_TEST_PATH
+    )
+    for rule_id, rule in _SECRETS.items()
 }

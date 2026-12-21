@@ -10,6 +10,7 @@ class SkipReason(StrEnum):
     DEADLINE = "deadline"
     FILE_TOO_LARGE = "file_too_large"
     FINDING_CAP = "finding_cap"
+    LONG_LINE = "long_line"
     MINIFIED = "minified"
     PARSE_ERROR = "parse_error"
     PARSE_LIMIT = "parse_limit"

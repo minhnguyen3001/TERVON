@@ -7,7 +7,7 @@ export const ENGINES_TODAY = [
   },
   {
     name: "codebase",
-    text: "Codebase inventory: lists the languages and files in an uploaded repository zip. It reads the code but never runs it, and it does not look for security problems yet.",
+    text: "Codebase checks: lists the languages and files in an uploaded repository zip and looks for secrets written in its text files (keys, tokens, passwords; shown masked). It reads the code but never runs it, and it has no other code security rules yet.",
   },
   {
     name: "indicator_inventory",
@@ -15,4 +15,4 @@ export const ENGINES_TODAY = [
   },
 ] as const;
 
-export const ENGINES_COMING = ["Code security rules for source files", "Network analysis", "Correlation across findings"] as const;
+export const ENGINES_COMING = ["Code security rules beyond secrets", "Network analysis", "Correlation across findings"] as const;

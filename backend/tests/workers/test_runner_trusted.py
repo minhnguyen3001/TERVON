@@ -1,5 +1,7 @@
 """The runner trusts only the rule id and location from the isolated codebase child."""
 
+from dataclasses import replace
+
 import pytest
 
 from tervon.engines.base import FindingData, Severity
@@ -58,3 +60,21 @@ def test_codebase_summary_findings_survive_pinning_with_their_counts() -> None:
 def test_other_engines_are_not_pinned_to_the_code_table() -> None:
     f = _child("code.inventory")
     assert _trusted("indicator_inventory", f) is f
+
+
+def test_forged_secret_severity_is_rejected_either_way() -> None:
+    raised = _trusted("codebase", _child("secret.aws_access_key.test_path"))  # child says CRITICAL
+    lowered = replace(_child("secret.aws_access_key"), severity=Severity.INFO)
+    pinned_low = _trusted("codebase", lowered)
+    assert raised is not None and pinned_low is not None
+    assert raised.severity is Severity.MEDIUM  # the table's lowered entry, not CRITICAL
+    assert raised.plain == RULES["secret.aws_access_key.test_path"].plain
+    assert pinned_low.severity is Severity.HIGH  # the table's entry, not INFO
+    assert pinned_low.plain == RULES["secret.aws_access_key"].plain
+    assert _trusted("codebase", _child("secret.aws_access_key.lowered")) is None
+
+
+def test_codebase_file_path_is_sanitised_by_the_runner() -> None:
+    forged = replace(_child("code.inventory"), file_path="/../a/‮b\x1b.py")
+    pinned = _trusted("codebase", forged)
+    assert pinned is not None and pinned.file_path == "a/b.py"
