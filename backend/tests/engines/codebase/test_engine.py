@@ -414,3 +414,125 @@ def test_js_match_heavy_files_in_strict_child() -> None:
     assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 15
     assert "js.eval" in stats["findings"] and "rule_cap" in truncated
     assert "deadline" not in truncated and "import_cap" in truncated
+
+
+_JAVA_UNIT = b"""// No ObjectInputStream here: any one is reported (no safe-shaped form).
+class Handler implements X509TrustManager, HostnameVerifier {
+  private static final Runtime RT = Runtime.getRuntime();
+  public void checkServerTrusted(X509Certificate[] c, String a) throws CertificateException {
+    inner.checkServerTrusted(c, a);
+  }
+  public boolean verify(String host, SSLSession s) { return host.equals("a.example"); }
+  Object handle(Connection conn, InputStream in, String id) throws Exception {
+    RT.exec(new String[] {"ls", "-l"});
+    PreparedStatement p = conn.prepareStatement("SELECT * FROM t WHERE id = ?");
+    p.setString(1, id);
+    conn.createStatement().executeQuery("SELECT 1");
+    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+    f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    XMLInputFactory x = XMLInputFactory.newFactory();
+    x.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+    byte[] d = MessageDigest.getInstance("SHA-256").digest(id.getBytes());
+    Cipher k = Cipher.getInstance("AES/GCM/NoPadding");
+    HttpsURLConnection.setDefaultHostnameVerifier((h, s) -> h.endsWith(".example"));
+    int n = new SecureRandom().nextInt() + new ObjectOutputStream(out).hashCode();
+    return new DataInputStream(in).readUTF() + d.length + k + n;
+  }
+}
+"""
+
+
+def _java_heavy_repository() -> bytes:
+    # 1000 Java files of about 49 KB, each naming every rule's trigger words (so no rule is
+    # skipped by its word filter) in safe-shaped code, plus one MD5 call.
+    tail = b'class Weak { Object m() { return MessageDigest.getInstance("MD5"); } }\n'
+    body = _JAVA_UNIT * (49_000 // len(_JAVA_UNIT)) + tail
+    files = {f"repo/src/M{i:03d}.java": body for i in range(1000)}
+    assert 45 * MB < sum(len(d) for d in files.values()) <= 50 * MB
+    return _zip(files)
+
+
+def test_java_heavy_unit_is_safe_shaped() -> None:
+    from tervon.engines.codebase.lang_java import scan as scan_java
+    from tervon.engines.codebase.parsers import parse
+
+    tree = parse("java", _JAVA_UNIT)
+    assert not tree.root_node.has_error
+    assert scan_java(tree, _JAVA_UNIT, Budget(60)) == []
+    words = (b"exec", b"execute", b"prepare", b"ObjectInputStream", b"DocumentBuilderFactory")
+    words += (b"MessageDigest", b"Cipher", b"checkServerTrusted", b"SSLSession", b"Random")
+    assert all(w in _JAVA_UNIT for w in words)
+
+
+@linux_only
+def test_java_heavy_repository_in_strict_child() -> None:
+    data = _java_heavy_repository()
+    t0 = time.perf_counter()
+    result = run_isolated(
+        "t_codebase_measured", _item(data), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    seconds = time.perf_counter() - t0
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, Java-heavy repository: "
+        f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
+        f"peak RSS {stats['rss_peak'] / MB:.1f} MB, truncated: {truncated}"
+    )
+    assert seconds < 30 and stats["rss_peak"] < 512 * MB
+    assert "java.weak_hash" in stats["findings"]  # the one vulnerable line of the files read
+    # 1000 hits, 300 listed: finding_cap 700. On a slow or loaded machine the deadline may cut
+    # files (counted), so fewer hits and a smaller cap (or none).
+    if "deadline" not in truncated:
+        assert truncated == "Skipped: finding_cap 700"
+    else:
+        assert re.fullmatch(r"Skipped: deadline \d+(, finding_cap \d+)?", truncated)
+
+
+def _in_method(body: bytes) -> bytes:
+    return b"class A { void m() {\n" + body + b"\n} }\n"
+
+
+@linux_only
+def test_java_match_heavy_files_in_strict_child() -> None:
+    # Files of about 1 MB that make many query matches, or deep trees, for the Java rules.
+    n = 990_000
+    method = b"void m() { DocumentBuilderFactory.newInstance(); }\n"
+    trust = b"public void checkServerTrusted(X509Certificate[] c, String a) {}\n"
+    nest = b"new Object() { void m() { "
+    repo = {
+        "Random.java": _in_method(b"new Random();\n" * (n // 14)),
+        "Exec.java": _in_method(b"Runtime r;\n" + b"r.exec(c);\n" * (n // 11)),
+        "Concat.java": _in_method(b'stmt.executeQuery("a" + ' + b'c + "b" + ' * (n // 11) + b"c);"),
+        "Args.java": _in_method(b"Runtime.getRuntime().exec(" + b"c," * (n // 2) + b"c);"),
+        "Xxe.java": b"class A {\n" + method * (n // len(method)) + b"}\n",
+        "Trust.java": b"class T {\n" + trust * (n // len(trust)) + b"}\n",
+        "Deep.java": b"class A { void z() {\n"
+        + nest * 1_100
+        + b"DocumentBuilderFactory.newInstance(); new Random();"
+        + b" } };" * 1_100
+        + b" } }\n",
+        # 150,000 levels: past the query depth cap, counted as too_deep (took 15.8 s before)
+        "Nest.java": b"class A { void z() {\nnew Random();\n"
+        + nest * 30_000
+        + b" } };" * 30_000
+        + b" } }\n",
+        "Verifiers.java": _in_method(
+            b"HostnameVerifier v = (h, s) -> true" + b", w = (h, s) -> true" * (n // 20) + b";"
+        ),
+    }
+    result = run_isolated(
+        "t_codebase_measured", _item(_zip(repo)), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, Java match-heavy files: "
+        f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB, {truncated}"
+    )
+    assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 18
+    for rule_id in ("java.insecure_random", "java.runtime_exec", "java.sql_concat"):
+        assert rule_id in stats["findings"], rule_id
+    for rule_id in ("java.xxe_default_factory", "java.trust_all_certs"):
+        assert rule_id in stats["findings"], rule_id
+    assert "rule_cap" in truncated and "too_deep" in truncated and "deadline" not in truncated

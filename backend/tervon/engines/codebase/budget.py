@@ -17,6 +17,7 @@ class SkipReason(StrEnum):
     PARSE_LIMIT = "parse_limit"
     RULE_CAP = "rule_cap"
     SECRET_CAP = "secret_cap"
+    TOO_DEEP = "too_deep"
     VENDOR = "vendor"
 
 

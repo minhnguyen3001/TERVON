@@ -55,7 +55,8 @@ RULES: dict[str, Rule] = {
         "file past its limit of 20 findings or 1,000 matches looked at, or nested too deep to "
         "check, never examined, so some may be findings); import_cap names (imported names past "
         "the first 2,000 in braces in one file, not resolved, so calls through them may be "
-        "missed); finding_cap findings (found but not listed, past "
+        "missed); too_deep files (code nested more than 60,000 levels deep, not checked by the "
+        "code rules); finding_cap findings (found but not listed, past "
         "the limit of listed findings).",
         _SUMMARY_FIX,
         "TERVON did not fully check some files or lines, or did not list every finding: some "
@@ -341,5 +342,113 @@ RULES |= {
         "'none'.",
         "TERVON found jwt.decode, which reads a JSON Web Token without checking its signature, "
         "in a file with no verify call, or an algorithm option set to 'none'.",
+    ),
+}
+
+
+_JAVA_LIMITS = (
+    " TERVON matches each call or declaration as written in the Java syntax tree, by class "
+    "name (it does not read import lines, so a class of your own with the same name counts); "
+    "it does not follow values across statements or files, static imports or indirect calls, "
+    "and it did not run the code."
+)
+
+
+def _java(severity: Severity, cwe: str, explanation: str, remediation: str, plain: str) -> Rule:
+    return _code(severity, cwe, explanation, remediation, plain, _JAVA_LIMITS)
+
+
+RULES |= {
+    "java.runtime_exec": _java(
+        Severity.HIGH,
+        "CWE-78",
+        "Runtime.getRuntime().exec, or exec on a variable the file declares as Runtime, runs a "
+        "command that is not written out in full in the call (TERVON does not check what a "
+        "name holds). If any part of it comes from outside, an attacker can change the command, "
+        "or add their own when it is run through a shell.",
+        "Run the program with ProcessBuilder and a fixed list of arguments, without sh -c, and "
+        "check every argument against what you expect.",
+        "TERVON found code that runs a system command that is not written out in full in the call.",
+    ),
+    "java.sql_concat": _java(
+        Severity.HIGH,
+        "CWE-89",
+        "The first argument of a method named execute, executeQuery, executeUpdate, "
+        "executeLargeUpdate, addBatch, prepareStatement or prepareCall (on any object, usually a "
+        "JDBC Statement or Connection) is built by joining text with +, String.format or "
+        ".formatted. If any part comes from outside, an attacker can change the query.",
+        "Use a PreparedStatement with ? placeholders and set the values with setString, setInt "
+        "and similar methods.",
+        "TERVON found what looks like a database query built by joining text, which can allow "
+        "SQL injection.",
+    ),
+    "java.object_input_stream": _java(
+        Severity.HIGH,
+        "CWE-502",
+        "An ObjectInputStream is created (TERVON does not check where its data comes from or "
+        "whether a deserialisation filter is set). Reading Java objects from untrusted data can "
+        "run an attacker's code through classes on the class path.",
+        "Use a data-only format such as JSON for anything that can come from outside; if you "
+        "must read Java objects, set an ObjectInputFilter that allows only the classes you "
+        "expect.",
+        "TERVON found code that reads Java objects from a stream, which can run code if the "
+        "data comes from an attacker.",
+    ),
+    "java.xxe_default_factory": _java(
+        Severity.MEDIUM,
+        "CWE-611",
+        "A DocumentBuilderFactory, SAXParserFactory or XMLInputFactory is created, and the same "
+        "method (or, for a field, the class body) names no DTD or external-entity setting "
+        "(disallow-doctype-decl, external-general-entities, external-parameter-entities, "
+        "load-external-dtd, FEATURE_SECURE_PROCESSING, ACCESS_EXTERNAL_DTD, SUPPORT_DTD, "
+        "isSupportingExternalEntities or setExpandEntityReferences(false); TERVON does not check "
+        "the value set, and a comment naming one counts). With the defaults, an XML document "
+        "can make the parser read local files or contact other servers.",
+        "Turn DTDs off on the factory before use, for example "
+        'setFeature("http://apache.org/xml/features/disallow-doctype-decl", true), or set '
+        "XMLInputFactory.SUPPORT_DTD to false.",
+        "TERVON found an XML parser created with its default settings, which can let an XML "
+        "document read files or reach other servers.",
+    ),
+    "java.weak_hash": _java(
+        Severity.MEDIUM,
+        "CWE-327",
+        'MessageDigest.getInstance is called with "MD5", "MD2", "MD4", "SHA" or "SHA-1" '
+        "(any case). These are broken for security uses such as passwords, signatures or "
+        "integrity checks.",
+        'Use MessageDigest.getInstance("SHA-256") or stronger; for passwords use a password '
+        "hash such as PBKDF2, bcrypt, scrypt or argon2.",
+        "TERVON found a weak hash function (MD5 or SHA-1).",
+    ),
+    "java.weak_cipher": _java(
+        Severity.HIGH,
+        "CWE-327",
+        "Cipher.getInstance is called with DES, DESede (triple DES), RC2, RC4, ARCFOUR or "
+        'Blowfish, with ECB mode for an algorithm other than RSA, or with "AES" alone (which '
+        "means ECB). These ciphers are broken or too weak, and ECB shows patterns in the data.",
+        'Use Cipher.getInstance("AES/GCM/NoPadding") with a new random nonce for every message.',
+        "TERVON found a weak or badly configured cipher.",
+    ),
+    "java.trust_all_certs": _java(
+        Severity.HIGH,
+        "CWE-295",
+        "A checkServerTrusted method is empty (or only returns), a verify(String, SSLSession) "
+        "method only returns true, or a lambda that only returns true is given to "
+        "setHostnameVerifier or setDefaultHostnameVerifier or stored as a HostnameVerifier. "
+        "That accepts any certificate or host name, so anyone on the network path can read or "
+        "change the traffic.",
+        "Remove the custom trust manager or verifier and use the defaults. For a private "
+        "certificate authority, load its certificate into a trust store.",
+        "TERVON found code that accepts any server certificate or host name.",
+    ),
+    "java.insecure_random": _java(
+        Severity.LOW,
+        "CWE-338",
+        "java.util.Random is created, or Math.random or ThreadLocalRandom.current is called "
+        "(TERVON does not check what the numbers are used for). These are predictable and must "
+        "not make tokens, passwords, keys or session ids; for other uses this can be fine.",
+        "Use java.security.SecureRandom wherever the number must be hard to guess.",
+        "TERVON found a predictable random number generator; it matters if it makes tokens, "
+        "passwords or keys.",
     ),
 }

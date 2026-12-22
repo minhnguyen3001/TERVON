@@ -1,0 +1,281 @@
+"""Java pattern rules (rule text lives in rules.py). Only .java files use them.
+
+Classes are matched by their simple name or their full name as written (`MessageDigest` or
+`java.security.MessageDigest`); import lines are not read, so a class of your own with the
+same name counts, and nothing depends on how many names a file imports. A `Runtime` variable is
+found by a `Runtime <name>` declaration anywhere in the file text.
+NOT detected: static imports (`getRuntime().exec(c)`, `getInstance("MD5")` without the class),
+a Runtime held in a field reached as `this.rt`, `ProcessBuilder` (also with `sh -c`), a query,
+command or algorithm name built on an earlier line or held in a constant, queries run through
+other APIs (JdbcTemplate, JPA createQuery, Hibernate), `DigestUtils.md5Hex`, other XML
+factories (TransformerFactory, SchemaFactory, XMLReaderFactory), a factory hardened in another
+method than the one that creates it (or through a helper variable naming the feature),
+ObjectInputStream subclasses created by name, a trust manager that catches and ignores the
+error, a `verify` or `checkServerTrusted` body that does more than return, a HostnameVerifier
+given as a method reference or after the first variable of its declaration.
+Known false positives: exec and the SQL methods fire on any name in the argument (a constant
+too) and SQL on any object's execute*/addBatch/prepare*; every ObjectInputStream is reported,
+also with an ObjectInputFilter set; every java.util.Random, Math.random and ThreadLocalRandom
+is reported, whatever the numbers are for. A setting named only in a comment, or
+FEATURE_SECURE_PROCESSING alone, counts as hardening (a possible miss).
+"""
+
+import re
+from functools import lru_cache, partial
+
+import tree_sitter
+
+from tervon.engines.codebase.budget import Budget, SkipReason
+from tervon.engines.codebase.patterns import Node, PatternRule, Resolve, run_rules
+from tervon.engines.codebase.secrets import RawHit
+
+_WALK = 2000  # tree levels or block items looked at; past it the match is counted as rule_cap
+_FIRST = "arguments: (argument_list . (_) @nonliteral)"
+_COMMENTS = {"line_comment", "block_comment"}
+_RUNTIME_VAR = re.compile(rb"\bRuntime\s+([A-Za-z_$][\w$]*)")
+_XXE_ID = "java.xxe_default_factory"  # its exempt check is bound to each file in scan()
+_TRUST_ID = "java.trust_all_certs"
+_SCOPES = {
+    "method_declaration",
+    "constructor_declaration",
+    "compact_constructor_declaration",
+    "static_initializer",
+}
+_BODIES = {"class_body", "enum_body", "interface_body", "record_body"}  # a field's scope
+# Any of these in the same method (or class body, for a field) counts as disabling DTDs; which
+# value is set is not checked.
+_HARDENED = re.compile(
+    rb"disallow-doctype-decl|external-general-entities|external-parameter-entities"
+    rb"|load-external-dtd|FEATURE_SECURE_PROCESSING|ACCESS_EXTERNAL_DTD|SUPPORT_DTD|supportDTD"
+    rb"|IS_SUPPORTING_EXTERNAL_ENTITIES|isSupportingExternalEntities"
+    rb"|setExpandEntityReferences\s*\(\s*false"
+)
+
+
+def _class(name: str, package: str) -> frozenset[str]:
+    return frozenset({name, f"{package}.{name}"})
+
+
+def _invoke(names: str, args: str = "") -> str:
+    """`<object>.<name>(...)` for each of `names`; the object is captured as the callee."""
+    quoted = " ".join(f'"{n}"' for n in names.split())
+    return (
+        "(method_invocation object: (_) @callee name: (identifier) @name"
+        f" {args} (#any-of? @name {quoted})) @hit"
+    )
+
+
+def _created(name: str, package: str) -> str:
+    return (
+        f'(object_creation_expression type: (_) @t (#any-of? @t "{name}" "{package}.{name}")) @hit'
+    )
+
+
+def _string(regex: str) -> str:
+    return (
+        f'arguments: (argument_list . (string_literal (string_fragment) @v)) (#match? @v "{regex}")'
+    )
+
+
+_EXEC = "\n".join(
+    (
+        # Runtime.getRuntime().exec(...)
+        "(method_invocation object: (method_invocation object: (_) @callee name: (identifier) @g)"
+        f' name: (identifier) @name {_FIRST} (#eq? @g "getRuntime") (#eq? @name "exec")) @hit',
+        # rt.exec(...): kept only where the file declares `Runtime rt` (no @callee)
+        f"(method_invocation object: (identifier) name: (identifier) @name {_FIRST}"
+        ' (#eq? @name "exec")) @hit',
+    )
+)
+_SQL_METHODS = " ".join(
+    f'"{n}"'
+    for n in (
+        "execute executeQuery executeUpdate executeLargeUpdate addBatch prepareStatement "
+        "prepareCall"
+    ).split()
+)
+_SQL = (
+    "(method_invocation name: (identifier) @m arguments: (argument_list ."
+    ' [(binary_expression operator: "+") (method_invocation name: (identifier) @f'
+    ' (#any-of? @f "format" "formatted"))] @nonliteral)'
+    f" (#any-of? @m {_SQL_METHODS})) @hit"
+)
+_FACTORIES = "newInstance newDefaultInstance newNSInstance newDefaultNSInstance newFactory"
+_XXE = _invoke(_FACTORIES + " newDefaultFactory")
+_WEAK_HASH = _invoke("getInstance", _string("(?i)^(md2|md4|md5|sha|sha-?1)$"))
+# A weak algorithm, or ECB (named, or AES's default when no mode is given). RSA/ECB is how Java
+# names plain RSA (it has no block mode), so it is not reported.
+_WEAK_CIPHER = _invoke(
+    "getInstance",
+    _string(
+        "(?i)^((des|desede|tripledes|3des|rc2|rc4|arcfour|blowfish)(/.*)?|aes"
+        "|(?!rsa/)[^/]+/ecb(/.*)?)$"
+    ),
+)
+_VERIFIER_LAMBDA = "(lambda_expression body: [(true) (block)]) @hit"
+_TRUST = "\n".join(
+    (
+        '(method_declaration name: (identifier) @n @hit (#eq? @n "checkServerTrusted"))',
+        "(method_declaration name: (identifier) @n @hit parameters: (formal_parameters ."
+        " (formal_parameter) . (formal_parameter type: (type_identifier) @t) .)"
+        ' (#eq? @n "verify") (#eq? @t "SSLSession"))',
+        "(method_invocation name: (identifier) @m arguments: (argument_list ."
+        f' {_VERIFIER_LAMBDA} .) (#any-of? @m "setHostnameVerifier" "setDefaultHostnameVerifier"))',
+        # Only the first variable of a declaration: one match per declaration.
+        *(
+            f"({kind} type: (type_identifier) @t . (variable_declarator value:"
+            f' {_VERIFIER_LAMBDA}) (#eq? @t "HostnameVerifier"))'
+            for kind in ("local_variable_declaration", "field_declaration")
+        ),
+    )
+)
+_RANDOM = _created("Random", "java.util") + "\n" + _invoke("random current")
+
+
+def _items(block: Node | None, budget: Budget) -> list[Node] | None:
+    """The block's statements without comments, or None past _WALK items (counted)."""
+    out: list[Node] = []
+    cursor = block.walk() if block is not None else None
+    more = cursor.goto_first_child() if cursor is not None else False
+    for _ in range(_WALK):
+        if not more or cursor is None:
+            return out
+        node = cursor.node
+        if node is not None and node.is_named and node.type not in _COMMENTS:
+            out.append(node)
+            if len(out) > 1:
+                return out  # every caller only needs to know about 0 or 1 statements
+        more = cursor.goto_next_sibling()
+    budget.skip(SkipReason.RULE_CAP)
+    return None
+
+
+def _returns_true(body: Node | None, budget: Budget) -> bool:
+    if body is not None and body.type == "true":
+        return True
+    items = _items(body, budget)
+    if items is None or len(items) != 1 or items[0].type != "return_statement":
+        return False
+    value = items[0].named_children
+    return len(value) == 1 and value[0].type == "true"
+
+
+def _trusts_anything(budget: Budget, hit: Node, source: bytes, _resolve: Resolve) -> bool:
+    """Exempt unless the trust check does nothing: an empty (or bare `return;`)
+    checkServerTrusted, or a verify(.., SSLSession) / HostnameVerifier lambda that only
+    returns true."""
+    if hit.type == "lambda_expression":
+        return not _returns_true(hit.child_by_field_name("body"), budget)
+    method = hit.parent
+    body = method.child_by_field_name("body") if method is not None else None
+    if source[hit.start_byte : hit.end_byte] == b"verify":
+        return not _returns_true(body, budget)
+    items = _items(body, budget) if body is not None else None
+    if items is None:
+        return True
+    return not all(i.type == "return_statement" and i.named_child_count == 0 for i in items)
+
+
+@lru_cache(maxsize=1)  # one search per file, not per match (bytes cache their hash)
+def _runtime_names(source: bytes) -> frozenset[bytes]:
+    return frozenset(m.group(1) for m in _RUNTIME_VAR.finditer(source))
+
+
+def _not_a_runtime(hit: Node, source: bytes, _resolve: Resolve) -> bool:
+    """`x.exec(...)` is kept only where the file declares `Runtime x`."""
+    obj = hit.child_by_field_name("object")
+    if obj is None or obj.type != "identifier":
+        return False  # Runtime.getRuntime().exec: its callee was checked
+    return source[obj.start_byte : obj.end_byte] not in _runtime_names(source)
+
+
+def _hardened_scope(
+    root: Node,
+    budget: Budget,
+    seen: dict[tuple[int, int], bool],
+    hit: Node,
+    source: bytes,
+    _resolve: Resolve,
+) -> bool:
+    """Exempt when the method (or static block, or class body for a field) that creates the
+    factory also names a DTD or external-entity setting. The scope is found going down from
+    the root (Node.parent costs a walk from the root each time, so going up is quadratic)."""
+    scope = root
+    node: Node | None = root
+    for _ in range(_WALK):
+        if node is None or node == hit:
+            key = (scope.start_byte, scope.end_byte)
+            if key not in seen:  # each scope's text is searched once per file
+                seen[key] = _HARDENED.search(source, scope.start_byte, scope.end_byte) is not None
+            return seen[key]
+        if node.type in _SCOPES or (node.type in _BODIES and scope.type not in _SCOPES):
+            scope = node
+        node = node.child_with_descendant(hit)
+    budget.skip(SkipReason.RULE_CAP)  # nested past the walk: not reported, counted
+    return True
+
+
+RULES = (
+    PatternRule(
+        "java.runtime_exec",
+        "java",
+        _EXEC,
+        _class("Runtime", "java.lang"),
+        _not_a_runtime,
+        ("exec",),
+        callee_optional=True,  # the `rt.exec` pattern is checked by the file's declarations
+    ),
+    PatternRule("java.sql_concat", "java", _SQL, words=("execute", "addBatch", "prepare")),
+    PatternRule(
+        "java.object_input_stream",
+        "java",
+        _created("ObjectInputStream", "java.io"),
+        words=("ObjectInputStream",),
+    ),
+    PatternRule(
+        _XXE_ID,
+        "java",
+        _XXE,
+        _class("DocumentBuilderFactory", "javax.xml.parsers")
+        | _class("SAXParserFactory", "javax.xml.parsers")
+        | _class("XMLInputFactory", "javax.xml.stream"),
+        words=("DocumentBuilderFactory", "SAXParserFactory", "XMLInputFactory"),
+    ),
+    PatternRule(
+        "java.weak_hash",
+        "java",
+        _WEAK_HASH,
+        _class("MessageDigest", "java.security"),
+        words=("MessageDigest",),
+    ),
+    PatternRule(
+        "java.weak_cipher",
+        "java",
+        _WEAK_CIPHER,
+        _class("Cipher", "javax.crypto"),
+        words=("Cipher",),
+    ),
+    PatternRule(
+        _TRUST_ID,
+        "java",
+        _TRUST,
+        words=("checkServerTrusted", "SSLSession", "HostnameVerifier"),
+    ),
+    PatternRule(
+        "java.insecure_random",
+        "java",
+        _RANDOM,
+        _class("Math", "java.lang") | _class("ThreadLocalRandom", "java.util.concurrent"),
+        words=("Random", "random"),
+        callee_optional=True,  # `new Random()` has no callee
+    ),
+)
+
+
+def scan(tree: tree_sitter.Tree, source: bytes, budget: Budget) -> list[RawHit]:
+    per_file = {  # exempt checks bound to this file's tree and budget
+        _XXE_ID: partial(_hardened_scope, tree.root_node, budget, {}),
+        _TRUST_ID: partial(_trusts_anything, budget),
+    }
+    rules = [r._replace(exempt=per_file[r.rule_id]) if r.rule_id in per_file else r for r in RULES]
+    return run_rules("java", tree, source, rules, budget)

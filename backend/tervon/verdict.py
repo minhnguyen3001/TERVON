@@ -30,10 +30,10 @@ _CODE_DID_NOT_CHECK = (
     "Encoded or split secrets",
     "Secrets in version-control history",
     "Files in build, dist, target and other vendored folders",
-    "Code security rules for languages other than Python, JavaScript and TypeScript",
+    "Code security rules for languages other than Python, JavaScript, TypeScript and Java",
     "Code in .tsx, .vue and .svelte files and in scripts inside HTML files",
     "Values followed across lines, functions or files",
-    "Renamed or indirect calls, star imports and relative imports",
+    "Renamed or indirect calls, star, relative and Java static imports",
 )
 SKIPPED = "Parts of this input that were past a size or nesting limit"
 SKIP_RULES = ("email.truncated", "engine.truncated", "code.truncated")

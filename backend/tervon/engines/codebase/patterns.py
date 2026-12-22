@@ -11,7 +11,8 @@ names (tests pin that they filter in the pinned tree-sitter). Optional captures 
 file whose bytes contain one of them (every match needs one: a name the query looks for).
 
 All the rules a file needs, and the resolver's patterns, run as one query (one walk of the
-tree). Bounds: the query runs with a progress callback that halts it once the budget's deadline
+tree). Bounds: matches start at most MAX_DEPTH levels deep (a file with deeper code is counted
+as `too_deep`); the query runs with a progress callback that halts it once the budget's deadline
 passes, and its matches are checked only until then (the file is counted as `deadline`); per
 rule per file at most MAX_HITS hits are kept (one per line) and MAX_EXAMINED matches examined,
 the matches never examined are counted as `rule_cap`. Every walk here is iterative and
@@ -42,6 +43,10 @@ _SECRET_LINE = "(line not shown: it may hold a secret)"
 _SECRET_WINDOW = 4096  # bytes of the line checked for secrets (a longer token past it is not)
 _NAMES = {"identifier", "this", "super", "shorthand_property_identifier"}  # values, not literals
 _DOTTED = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*")
+# Matches start at most this deep: tree-sitter keeps query depths in 16 bits, and past 65,535
+# levels it loses matches and slows down sharply (a 700 KB JavaScript file of `[f(), ` took
+# 33 s for one query). A file with deeper code is counted as too_deep.
+MAX_DEPTH = 60_000
 
 Node = tree_sitter.Node
 Resolve = Callable[[str], str]
@@ -77,10 +82,31 @@ def _bounded_matches(
         halted = halted or budget.expired()
         return halted
 
-    matches = tree_sitter.QueryCursor(compiled(language, query)).matches(
-        node, progress_callback=progress
-    )
+    cursor = tree_sitter.QueryCursor(compiled(language, query))
+    cursor.set_max_start_depth(MAX_DEPTH)
+    matches = cursor.matches(node, progress_callback=progress)
     return None if halted else matches
+
+
+def deeper_than(root: Node, limit: int) -> bool:
+    """Whether any node lies more than `limit` levels below `root`. A subtree with too few
+    nodes to reach that deep is never entered, so most files are not walked at all."""
+    if root.descendant_count <= limit:
+        return False
+    cursor = root.walk()
+    depth = 0
+    while True:
+        if depth > limit:
+            return True
+        node = cursor.node
+        big = node is not None and node.descendant_count > limit - depth
+        if big and cursor.goto_first_child():
+            depth += 1
+            continue
+        while not cursor.goto_next_sibling():
+            if not cursor.goto_parent():
+                return False
+            depth -= 1
 
 
 def dotted(source: bytes, node: Node | None) -> str:
@@ -177,6 +203,8 @@ def run_rules(
     if matches is None:
         budget.skip(SkipReason.DEADLINE)
         return []
+    if deeper_than(tree.root_node, MAX_DEPTH):
+        budget.skip(SkipReason.TOO_DEEP)
     shift = len(first)  # owner index of the first rule
     resolve: Resolve = str
     if resolver:

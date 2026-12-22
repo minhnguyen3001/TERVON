@@ -2,6 +2,7 @@
 All sources are synthetic and only parsed."""
 
 import io
+import time
 import zipfile
 
 from pytest import MonkeyPatch
@@ -9,8 +10,16 @@ from pytest import MonkeyPatch
 from tervon.engines.base import AnalysisInput
 from tervon.engines.codebase import CodebaseEngine
 from tervon.engines.codebase.budget import Budget
+from tervon.engines.codebase.lang_java import scan as scan_java
+from tervon.engines.codebase.lang_javascript import scan as scan_javascript
 from tervon.engines.codebase.parsers import parse
-from tervon.engines.codebase.patterns import MAX_HITS, PatternRule, run_rules
+from tervon.engines.codebase.patterns import (
+    MAX_DEPTH,
+    MAX_HITS,
+    PatternRule,
+    deeper_than,
+    run_rules,
+)
 from tervon.intake.types import InputType
 
 CALL_X = PatternRule(
@@ -161,3 +170,34 @@ def test_a_calls_rule_pattern_without_callee_fails_unless_marked() -> None:
         _run(b"x()\n", [typo], Budget(60))
     marked = typo._replace(callee_optional=True)
     assert [r[0] for r in _run(b"x()\n", [marked], Budget(60))] == ["py.eval_exec"]
+
+
+def test_deeper_than_finds_a_deep_node_and_skips_small_subtrees() -> None:
+    tree = parse("python", b"x = " + b"[" * 50 + b"]" * 50 + b"\n" + b"y = 1\n" * 1000)
+    assert deeper_than(tree.root_node, 40) and not deeper_than(tree.root_node, 200)
+    flat = parse("python", b"y = 1\n" * 30_000)
+    assert flat.root_node.descendant_count > 100_000
+    t0 = time.perf_counter()
+    assert not deeper_than(flat.root_node, MAX_DEPTH)
+    assert time.perf_counter() - t0 < 1  # few subtrees are big enough to be entered
+
+
+def test_code_past_max_depth_is_counted_and_the_query_stays_fast() -> None:
+    # tree-sitter keeps query depths in 16 bits: past 65,535 levels it lost matches and this
+    # 700 KB file took 33 s for one query. Matches now start at most MAX_DEPTH levels deep.
+    n = 70_000
+    data = b"eval(x);\nx = " + b"[eval(a), " * n + b"1" + b"]" * n + b";\n"
+    budget = Budget(60)
+    t0 = time.perf_counter()
+    hits = scan_javascript("javascript", parse("javascript", data), data, budget)
+    assert time.perf_counter() - t0 < 5
+    assert [h.line for h in hits] == [1, 2]
+    assert budget.skipped["too_deep"] == 1
+    nest = b"new Object() { void m() { "
+    java = b"class A { void z() {\n" + nest * 30_000 + b"new Random();" + b" } };" * 30_000
+    java += b" } }\nclass B { void m() { new Random(); } }\n"
+    budget = Budget(60)
+    t0 = time.perf_counter()
+    hits = scan_java(parse("java", java), java, budget)  # 930 KB; took 15.8 s
+    assert time.perf_counter() - t0 < 5
+    assert [h.line for h in hits] == [3] and budget.skipped == {"too_deep": 1}  # not past it

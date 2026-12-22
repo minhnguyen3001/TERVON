@@ -7,7 +7,7 @@ export const ENGINES_TODAY = [
   },
   {
     name: "codebase",
-    text: "Codebase checks: lists the languages and files in an uploaded repository zip and looks for secrets written in its text files (keys, tokens, passwords; shown masked) and runs 10 code security rules on Python files (for example eval or shell commands on changing text, pickle or YAML loading that can run code, SQL built from text, weak hashes) and 9 on JavaScript and TypeScript files (for example eval, shell commands, HTML put into a page, SQL built from text, certificate checks turned off, unchecked JSON Web Tokens). It reads the code but never runs it, and it has no code security rules for other languages (or for .tsx, .vue and .svelte files) yet.",
+    text: "Codebase checks: lists the languages and files in an uploaded repository zip and looks for secrets written in its text files (keys, tokens, passwords; shown masked) and runs 10 code security rules on Python files (for example eval or shell commands on changing text, pickle or YAML loading that can run code, SQL built from text, weak hashes), 9 on JavaScript and TypeScript files (for example eval, shell commands, HTML put into a page, SQL built from text, certificate checks turned off, unchecked JSON Web Tokens) and 8 on Java files (for example Runtime.exec, SQL built from text, reading Java objects, XML parsers left open to external entities, weak hashes and ciphers, certificate checks that accept anything, predictable random numbers). It reads the code but never runs it, and it has no code security rules for other languages (or for .tsx, .vue and .svelte files) yet.",
   },
   {
     name: "indicator_inventory",
@@ -15,4 +15,4 @@ export const ENGINES_TODAY = [
   },
 ] as const;
 
-export const ENGINES_COMING = ["Code security rules for Java, Go, C and C++", "Network analysis", "Correlation across findings"] as const;
+export const ENGINES_COMING = ["Code security rules for Go, C and C++", "Network analysis", "Correlation across findings"] as const;

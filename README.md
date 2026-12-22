@@ -20,22 +20,26 @@ includes:
 - the **codebase** engine, which reads an uploaded repository zip (never runs it), lists its
   files, looks for secrets written in its text files (shown masked) and runs 10 pattern rules
   on Python files (eval/exec, os.system, shell=True, pickle and marshal, yaml.load, SQL built
-  from text, MD5/SHA-1, verify=False, debug=True, tempfile.mktemp) and 9 on JavaScript and
+  from text, MD5/SHA-1, verify=False, debug=True, tempfile.mktemp), 9 on JavaScript and
   TypeScript files (eval and new Function, child_process exec, innerHTML and document.write,
   dangerouslySetInnerHTML, SQL built from text, rejectUnauthorized off, Math.random for
   tokens, MD5/SHA-1, jwt.decode without verify or the `none` algorithm; `.tsx`, `.vue` and
-  `.svelte` files are not parsed)
+  `.svelte` files are not parsed) and 8 on Java files (Runtime.exec, SQL built from text,
+  ObjectInputStream, XML factories without DTDs turned off, MD5/SHA-1, DES/RC4/ECB ciphers,
+  trust-all certificate and host name checks, java.util.Random; classes are matched by name,
+  import lines are not read)
 - demo sessions (protected by a proof-of-work), accounts and API keys, synthetic samples, and a
   dashboard (Overview, Analyze, Samples, About) with a per-request Content-Security-Policy
 - a **Chrome plug-in** (`apps/extension`) that sends one cleaned address, and only on request
   the page's form and link structure, for a check
 
 **No network detection engine and no code security rules for languages other than Python,
-JavaScript and TypeScript exist yet.** The rules are hand-written heuristics: they can miss real
-phishing, secrets or vulnerable code (the code rules match one call as written, with imports
-resolved, do not follow values across lines or files and miss renamed, indirect or
-unusually written calls) and can flag legitimate pages, placeholder values or code
-that is fine in its context. TERVON makes no claims about
+JavaScript, TypeScript and Java exist yet.** The rules are hand-written heuristics: they can
+miss real phishing, secrets or vulnerable code (the code rules match one call as written, with
+Python and JavaScript imports resolved and Java classes matched by name, do not follow values
+across lines or files and miss renamed, indirect or unusually written calls) and can flag
+legitimate pages, placeholder values or code that is fine in its context (for example any
+java.util.Random, even where predictable numbers are fine). TERVON makes no claims about
 detection accuracy or performance.
 
 ## Do not upload private material
