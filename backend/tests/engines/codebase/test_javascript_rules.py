@@ -12,8 +12,8 @@ import tree_sitter
 from tervon.engines.base import AnalysisInput, Severity
 from tervon.engines.codebase import CodebaseEngine
 from tervon.engines.codebase.budget import Budget
+from tervon.engines.codebase.lang_javascript import MAX_NAMES, scan
 from tervon.engines.codebase.lang_javascript import RULES as JS_RULES
-from tervon.engines.codebase.lang_javascript import scan
 from tervon.engines.codebase.parsers import parse_bounded
 from tervon.engines.codebase.rules import RULES
 from tervon.intake.types import InputType
@@ -172,6 +172,7 @@ RESOLVED = [
     ("import cp from 'node:child_process';\ncp.exec(cmd);\n", "js.child_process_exec"),
     ("// a\nrequire('child_process').exec(cmd);\n", "js.child_process_exec"),
     ("// a\nchild_process.exec(cmd);\n", "js.child_process_exec"),
+    ("const cp = require('child_process');\ncp?.exec(cmd);\n", "js.child_process_exec"),
     ("import jwt from 'jsonwebtoken';\njwt.decode(token);\n", "js.jwt_none_or_no_verify"),
     ("import { decode } from 'jsonwebtoken';\ndecode(token);\n", "js.jwt_none_or_no_verify"),
     ("// a\njwt.sign(p, k, { algorithm: 'none' });\n", "js.jwt_none_or_no_verify"),
@@ -240,6 +241,11 @@ NOT_DETECTED = [
     "el.insertAdjacentHTML('beforeend', html);\n",
     "function gen() { return Math.random(); }\nconst token = gen();\n",  # name on the caller
     "import * as cp from './child_process';\ncp.exec(cmd);\n",  # a local file of that name
+    "// a\ndb.query(('SELECT ' + id));\n",  # parenthesised argument
+    "// a\n(0, eval)(code);\n",
+    "// a\nglobalThis.Function(code);\n",
+    "// a\nconst p = { 'dangerouslySetInnerHTML': { __html: h } };\n",  # quoted key
+    "// a\nx({ algorithms: ['None'] });\n",  # jsonwebtoken names are case-sensitive
 ]
 
 
@@ -334,3 +340,38 @@ def test_function_with_many_arguments_is_one_match() -> None:
     budget = Budget(60)
     hits = _scan("javascript", "// a\nnew Function(" + "a," * 50_000 + "body);\n", budget)
     assert hits == [("js.eval", 2)] and budget.skipped == {}
+
+
+def test_typescript_import_equals_require_is_not_resolved() -> None:
+    source = "import cp = require('child_process');\ncp.exec(cmd);\n"
+    assert _scan("typescript", source) == []  # documented limit
+
+
+def _names(n: int) -> dict[str, str]:
+    shorthand = "a," * n
+    pairs = "a: b," * n
+    return {
+        "destructured": f"const {{ exec, {shorthand} z }} = require('child_process');\n",
+        "pairs": f"const {{ exec: exec, {pairs} z: y }} = require('child_process');\n",
+        "imports": f"import {{ exec, {shorthand} z }} from 'child_process';\n",
+    }
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+@pytest.mark.parametrize("form", ["destructured", "pairs", "imports"])
+def test_import_lines_with_many_names_are_linear_and_capped(language: str, form: str) -> None:
+    # One state per name used to stay open until `require(...)`/`from` was reached: 20,000
+    # names took about 17 s. The whole list is now one match, walked in Python up to a cap.
+    budget = Budget(60)
+    t0 = time.perf_counter()
+    hits = _scan(language, _names(20_000)[form] + "exec(cmd);\n", budget)
+    assert time.perf_counter() - t0 < 1
+    assert hits == [("js.child_process_exec", 2)]  # names before the cap are still resolved
+    assert budget.skipped == {"import_cap": 20_002 - MAX_NAMES}
+
+
+def test_secret_function_nested_past_the_walk_is_counted() -> None:
+    deep = "[" * 2100 + "function makeToken() { return Math.random(); }" + "]" * 2100
+    budget = Budget(60)
+    assert _scan("javascript", f"// a\nx = {deep};\n", budget) == []
+    assert budget.skipped == {"rule_cap": 1}

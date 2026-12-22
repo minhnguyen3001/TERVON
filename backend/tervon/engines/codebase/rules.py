@@ -52,8 +52,10 @@ RULES: dict[str, Rule] = {
         "long_line lines (scanned for secrets only in their first 10,000 characters); "
         "secret_cap possible secrets (matches in one file past the per-file limit, never "
         "examined, so some may be secrets); rule_cap matches (matches of one code rule in one "
-        "file past its limit of 20 findings or 1,000 matches looked at, never examined, so some "
-        "may be findings); finding_cap findings (found but not listed, past "
+        "file past its limit of 20 findings or 1,000 matches looked at, or nested too deep to "
+        "check, never examined, so some may be findings); import_cap names (imported names past "
+        "the first 2,000 in braces in one file, not resolved, so calls through them may be "
+        "missed); finding_cap findings (found but not listed, past "
         "the limit of listed findings).",
         _SUMMARY_FIX,
         "TERVON did not fully check some files or lines, or did not list every finding: some "
@@ -114,9 +116,9 @@ _PY_LIMITS = (
 
 
 _JS_LIMITS = (
-    " TERVON matches the code as written in one line of JavaScript or TypeScript, with the "
-    "file's require and import lines resolved; it does not follow values across lines or files, "
-    "renamed or indirect calls, and it did not run the code."
+    " TERVON matches each call or assignment as written in the JavaScript or TypeScript syntax "
+    "tree, with the file's require and import lines resolved; it does not follow values across "
+    "statements or files, renamed or indirect calls, and it did not run the code."
 )
 
 
@@ -330,13 +332,14 @@ RULES |= {
     "js.jwt_none_or_no_verify": _js(
         Severity.MEDIUM,
         "CWE-347",
-        "jsonwebtoken's decode is called in a file that calls no verify, or the 'none' "
-        "algorithm is allowed (algorithms or algorithm set to 'none'). decode reads a token "
-        "without checking its signature, and 'none' means no signature at all, so anyone can "
-        "write a token that is accepted.",
+        "jwt.decode (jsonwebtoken's decode) is called in a file whose text has no verify( "
+        "anywhere (a verify in another file is not seen; one in a comment counts), or an "
+        "algorithms or algorithm option is set to 'none' (in any object, not only token code). "
+        "decode reads a token without checking its signature, and 'none' means no signature at "
+        "all, so anyone can write a token that is accepted.",
         "Check tokens with jwt.verify and a fixed list of the algorithms you use; never allow "
         "'none'.",
-        "TERVON found a JSON Web Token read without checking its signature, or the 'none' "
-        "algorithm allowed.",
+        "TERVON found jwt.decode, which reads a JSON Web Token without checking its signature, "
+        "in a file with no verify call, or an algorithm option set to 'none'.",
     ),
 }

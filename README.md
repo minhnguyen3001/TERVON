@@ -23,8 +23,8 @@ includes:
   from text, MD5/SHA-1, verify=False, debug=True, tempfile.mktemp) and 9 on JavaScript and
   TypeScript files (eval and new Function, child_process exec, innerHTML and document.write,
   dangerouslySetInnerHTML, SQL built from text, rejectUnauthorized off, Math.random for
-  tokens, MD5/SHA-1, jwt.decode without verify or the `none` algorithm; `.tsx` files are not
-  parsed)
+  tokens, MD5/SHA-1, jwt.decode without verify or the `none` algorithm; `.tsx`, `.vue` and
+  `.svelte` files are not parsed)
 - demo sessions (protected by a proof-of-work), accounts and API keys, synthetic samples, and a
   dashboard (Overview, Analyze, Samples, About) with a per-request Content-Security-Policy
 - a **Chrome plug-in** (`apps/extension`) that sends one cleaned address, and only on request
@@ -33,7 +33,8 @@ includes:
 **No network detection engine and no code security rules for languages other than Python,
 JavaScript and TypeScript exist yet.** The rules are hand-written heuristics: they can miss real
 phishing, secrets or vulnerable code (the code rules match one call as written, with imports
-resolved, and do not follow values across lines or files) and can flag legitimate pages, placeholder values or code
+resolved, do not follow values across lines or files and miss renamed, indirect or
+unusually written calls) and can flag legitimate pages, placeholder values or code
 that is fine in its context. TERVON makes no claims about
 detection accuracy or performance.
 

@@ -7,7 +7,7 @@ export const ENGINES_TODAY = [
   },
   {
     name: "codebase",
-    text: "Codebase checks: lists the languages and files in an uploaded repository zip and looks for secrets written in its text files (keys, tokens, passwords; shown masked) and runs 10 code security rules on Python files (for example eval or shell commands on changing text, pickle or YAML loading that can run code, SQL built from text, weak hashes) and 9 on JavaScript and TypeScript files (for example eval, shell commands, HTML put into a page, SQL built from text, certificate checks turned off, unchecked JSON Web Tokens). It reads the code but never runs it, and it has no code security rules for other languages (or for .tsx files) yet.",
+    text: "Codebase checks: lists the languages and files in an uploaded repository zip and looks for secrets written in its text files (keys, tokens, passwords; shown masked) and runs 10 code security rules on Python files (for example eval or shell commands on changing text, pickle or YAML loading that can run code, SQL built from text, weak hashes) and 9 on JavaScript and TypeScript files (for example eval, shell commands, HTML put into a page, SQL built from text, certificate checks turned off, unchecked JSON Web Tokens). It reads the code but never runs it, and it has no code security rules for other languages (or for .tsx, .vue and .svelte files) yet.",
   },
   {
     name: "indicator_inventory",

@@ -4,11 +4,14 @@ both grammars, except the JSX pattern (the TypeScript grammar has no JSX; .tsx i
 A call is matched by the last part of its name in the query, then by its full name in Python,
 with the file's imports resolved: `const x = require('m')`, `const {a, b: c} = require('m')`,
 `import x from 'm'`, `import * as x from 'm'` and `import {a, b as c} from 'm'` (a `node:`
-prefix is dropped). NOT detected: an imported function renamed (`{exec as run}`, `{exec: run}`;
-its new name is not looked for), a member taken from require on its own (`const run =
-require('child_process').exec`), indirect calls (`promisify(cp.exec)`, `el[k] = html`), names
-rebound after import, a query or command built on an earlier line, `spawn` with `shell: true`,
-`insertAdjacentHTML`, Math.random in a helper whose result is named like a token by its caller.
+prefix is dropped; at most MAX_NAMES names in braces per file). `cp?.exec` counts as `cp.exec`.
+NOT detected: an imported function renamed (`{exec as run}`, `{exec: run}`; its new name is
+not looked for), a member taken from require on its own (`const run =
+require('child_process').exec`), TypeScript `import cp = require(...)`, indirect calls
+(`promisify(cp.exec)`, `(0, eval)(x)`, `el[k] = html`), `globalThis.Function`, names rebound
+after import, a query or command built on an earlier line or wrapped in parentheses, `spawn`
+with `shell: true`, `insertAdjacentHTML`, a quoted `'dangerouslySetInnerHTML'` key, Math.random
+in a helper whose result is named like a token by its caller.
 """
 
 import re
@@ -16,17 +19,19 @@ from functools import lru_cache, partial
 
 import tree_sitter
 
-from tervon.engines.codebase.budget import Budget
+from tervon.engines.codebase.budget import Budget, SkipReason
 from tervon.engines.codebase.patterns import Node, PatternRule, Resolve, Resolver, run_rules
 from tervon.engines.codebase.secrets import RawHit
 
 _LANGUAGES = ("javascript", "typescript")
+MAX_NAMES = 2000  # imported names resolved per file; the rest are counted as import_cap
 _WALK = 2000  # ancestors looked at for an enclosing function's name
+_IDENTIFIERS = {"identifier", "shorthand_property_identifier_pattern"}
 _RANDOM_ID = "js.math_random_secret"  # its exempt check is bound to each file's tree in scan
 _SECRET_NAME = re.compile(rb"token|secret|passw", re.IGNORECASE)
 _VERIFY = re.compile(rb"\bverify\s*\(")
 _FIRST = "arguments: (arguments . (_) @nonliteral)"
-_NONE = '(#match? @v "^[nN][oO][nN][eE]$")'
+_NONE = '(#eq? @v "none")'  # as jsonwebtoken spells it (its names are case-sensitive)
 _CALLEE = "function: [(identifier) @name (member_expression property: (property_identifier) @name)]"
 
 
@@ -129,7 +134,9 @@ _NAME_FIELD = {"variable_declarator": "name", "pair": "key", "assignment_express
 _NAME_FIELD |= {"field_definition": "property", "public_field_definition": "name"}
 
 
-def _outside_secret_function(root: Node, hit: Node, source: bytes, _resolve: Resolve) -> bool:
+def _outside_secret_function(
+    root: Node, budget: Budget, hit: Node, source: bytes, _resolve: Resolve
+) -> bool:
     """Drops Math.random unless an enclosing function is named like a token, secret or
     password (its own name, or the variable, key, property or field it is given to). The
     enclosing nodes are found going down from the root (Node.parent costs a walk from the root
@@ -147,7 +154,8 @@ def _outside_secret_function(root: Node, hit: Node, source: bytes, _resolve: Res
                 if _SECRET_NAME.search(source[name.start_byte : name.end_byte]):
                     return False
         parent, node = node, node.child_with_descendant(hit)
-    return True  # nested past the walk: not reported
+    budget.skip(SkipReason.RULE_CAP)  # nested past the walk: not reported, counted
+    return True
 
 
 @lru_cache(maxsize=1)  # one search per file, not per match (bytes cache their hash)
@@ -176,6 +184,7 @@ def _rules(language: str) -> tuple[PatternRule, ...]:
             _CP,
             frozenset({"child_process.exec", "child_process.execSync"}),
             words=("exec",),
+            callee_optional=True,  # the inline require(...) pattern names the module itself
         ),
         PatternRule(
             "js.inner_html",
@@ -185,6 +194,7 @@ def _rules(language: str) -> tuple[PatternRule, ...]:
             + _call("write writeln", _FIRST),
             frozenset(_DOCUMENT),
             words=("innerHTML", "outerHTML", "write"),
+            callee_optional=True,  # the assignment patterns have no callee
         ),
         PatternRule(
             "js.dangerously_set_inner_html",
@@ -212,6 +222,7 @@ def _rules(language: str) -> tuple[PatternRule, ...]:
             _JWT,
             frozenset({"jsonwebtoken.decode", "jwt.decode"}),
             _verified_in_file,
+            callee_optional=True,  # the `none` option patterns have no callee
             words=("decode", "none"),
         ),
     )
@@ -224,19 +235,15 @@ _REQUIRE = (
     ' (string_fragment) @module))) (#eq? @req "require"))'
 )
 _FROM = " source: (string (string_fragment) @module))"
+# A list of names is captured whole and walked here: a pattern per name kept one query state
+# open per name until `require(...)` or `from` was reached (quadratic: 20,000 names took 17 s).
 _IMPORTS = "\n".join(
     (
         "(variable_declarator name: (identifier) @alias" + _REQUIRE,
-        "(variable_declarator name: (object_pattern (shorthand_property_identifier_pattern)"
-        " @name)" + _REQUIRE,
-        "(variable_declarator name: (object_pattern (pair_pattern key: (property_identifier)"
-        " @name value: (identifier) @alias))" + _REQUIRE,
+        "(variable_declarator name: (object_pattern) @names" + _REQUIRE,
         "(import_statement (import_clause (identifier) @alias)" + _FROM,
         "(import_statement (import_clause (namespace_import (identifier) @alias))" + _FROM,
-        "(import_statement (import_clause (named_imports (import_specifier name: (identifier)"
-        " @name !alias)))" + _FROM,
-        "(import_statement (import_clause (named_imports (import_specifier name: (identifier)"
-        " @name alias: (identifier) @alias)))" + _FROM,
+        "(import_statement (import_clause (named_imports) @names)" + _FROM,
     )
 )
 
@@ -245,15 +252,45 @@ def _text(source: bytes, node: Node) -> str:
     return source[node.start_byte : node.end_byte][:200].decode("utf-8", "replace")
 
 
-def _aliases(matches: list[dict[str, list[Node]]], source: bytes) -> Resolve:
+def _local_and_name(item: Node) -> tuple[Node | None, Node | None]:
+    """(local name, imported name) of one item in `{a, b: c}` or `{a, b as c}`."""
+    if item.type == "shorthand_property_identifier_pattern":
+        return item, item
+    if item.type == "pair_pattern":
+        return item.child_by_field_name("value"), item.child_by_field_name("key")
+    if item.type == "import_specifier":
+        name = item.child_by_field_name("name")
+        return item.child_by_field_name("alias") or name, name
+    return None, None  # rest, default values and other forms are not resolved
+
+
+def _aliases(budget: Budget, matches: list[dict[str, list[Node]]], source: bytes) -> Resolve:
     """Maps a local name to `module` or `module.name` (any module text, so `jwt` from
-    'jwt-simple' is never taken for jsonwebtoken)."""
+    'jwt-simple' is never taken for jsonwebtoken). At most MAX_NAMES names in braces are read
+    per file; the rest are counted as import_cap."""
     aliases: dict[str, str] = {}
+    left = MAX_NAMES
     for caps in matches:
         module = _text(source, caps["module"][0]).removeprefix("node:")
-        name = _text(source, caps["name"][0]) if "name" in caps else ""
-        local = _text(source, (caps.get("alias") or caps["name"])[0])
-        aliases[local] = f"{module}.{name}" if name else module
+        if "alias" in caps:
+            aliases[_text(source, caps["alias"][0])] = module
+            continue
+        names = caps["names"][0]
+        total = names.named_child_count
+        cursor = names.walk()  # read only the first `left` items, not the whole list
+        more = cursor.goto_first_child()
+        seen = 0
+        while more and seen < left:
+            item = cursor.node
+            if item is not None and item.is_named:
+                seen += 1
+                local, name = _local_and_name(item)
+                if local is not None and name is not None and local.type in _IDENTIFIERS:
+                    aliases[_text(source, local)] = f"{module}.{_text(source, name)}"
+            more = cursor.goto_next_sibling()
+        if total > seen:
+            budget.skip(SkipReason.IMPORT_CAP, total - seen)
+        left -= seen
 
     def resolve(full: str) -> str:
         head, dot, rest = full.partition(".")
@@ -263,6 +300,7 @@ def _aliases(matches: list[dict[str, list[Node]]], source: bytes) -> Resolve:
 
 
 def scan(language: str, tree: tree_sitter.Tree, source: bytes, budget: Budget) -> list[RawHit]:
-    exempt = partial(_outside_secret_function, tree.root_node)  # needs this file's root
+    exempt = partial(_outside_secret_function, tree.root_node, budget)  # this file's root
     rules = [r._replace(exempt=exempt) if r.rule_id == _RANDOM_ID else r for r in RULES]
-    return run_rules(language, tree, source, rules, budget, Resolver(_IMPORTS, _aliases))
+    resolver = Resolver(_IMPORTS, partial(_aliases, budget))
+    return run_rules(language, tree, source, rules, budget, resolver)

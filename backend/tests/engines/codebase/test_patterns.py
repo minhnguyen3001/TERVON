@@ -149,3 +149,15 @@ def test_combined_queries_compiled_per_process_are_bounded(monkeypatch: MonkeyPa
             source = ("\n".join(f"{w}()" for w in subset) + "\n").encode()
             run_rules("python", parse("python", source), source, PY_RULES, Budget(60))
     assert len(patterns._COMBINED) <= patterns.MAX_COMBINED + 1
+
+
+def test_a_calls_rule_pattern_without_callee_fails_unless_marked() -> None:
+    import pytest
+
+    typo = PatternRule(
+        "py.eval_exec", "python", "(call function: (identifier) @calle) @hit", frozenset({"x"})
+    )
+    with pytest.raises(KeyError):
+        _run(b"x()\n", [typo], Budget(60))
+    marked = typo._replace(callee_optional=True)
+    assert [r[0] for r in _run(b"x()\n", [marked], Budget(60))] == ["py.eval_exec"]

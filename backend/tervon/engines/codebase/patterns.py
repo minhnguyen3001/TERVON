@@ -5,7 +5,8 @@ names (tests pin that they filter in the pinned tree-sitter). Optional captures 
 - `@nonliteral`: the match is dropped when this node (a keyword argument's value) is a plain
   literal: no identifier inside, not counting attribute names (`'a {}'.format('b')`);
 - `@callee`: with `calls` set, the callee's dotted name, after the file's Resolver (import
-  aliases), must be one of `calls` (a pattern of the rule without `@callee` is not checked).
+  aliases), must be one of `calls`; a pattern without `@callee` raises KeyError unless the rule
+  sets `callee_optional` (then that pattern is not name-checked).
 `exempt(hit, source, resolve)` may drop a match. With `words` set, the rule is only run on a
 file whose bytes contain one of them (every match needs one: a name the query looks for).
 
@@ -53,6 +54,7 @@ class PatternRule(NamedTuple):
     calls: frozenset[str] = frozenset()
     exempt: Callable[[Node, bytes, Resolve], bool] | None = None
     words: tuple[str, ...] = ()
+    callee_optional: bool = False  # some of the query's patterns have no @callee (not checked)
 
 
 @cache
@@ -86,6 +88,7 @@ def dotted(source: bytes, node: Node | None) -> str:
     if node is None or node.end_byte - node.start_byte > 200:
         return ""
     text = re.sub(r"\s+", "", source[node.start_byte : node.end_byte].decode("utf-8", "replace"))
+    text = text.replace("?.", ".")  # JavaScript optional chaining: `cp?.exec` is `cp.exec`
     return text if _DOTTED.fullmatch(text) else ""
 
 
@@ -199,9 +202,11 @@ def run_rules(
             continue
         if "nonliteral" in caps and _literal(caps["nonliteral"][0]):
             continue
-        callee = caps.get("callee")
-        if rule.calls and callee and full_name(source, callee[0], resolve) not in rule.calls:
-            continue
+        # A pattern without @callee is a KeyError (a typo fails loudly) unless the rule says so.
+        if rule.calls:
+            callee = caps.get("callee") if rule.callee_optional else caps["callee"]
+            if callee and full_name(source, callee[0], resolve) not in rule.calls:
+                continue
         if rule.exempt is not None and rule.exempt(hit, source, resolve):
             continue
         lines[r].add(line)

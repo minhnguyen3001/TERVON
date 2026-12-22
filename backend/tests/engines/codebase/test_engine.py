@@ -396,7 +396,11 @@ def test_js_match_heavy_files_in_strict_child() -> None:
         "args.js": b"new Function(" + b"a," * (n // 2) + b"a);\n",
         "none.js": b"x = {algorithms: [" + b"'none'," * (n // 7) + b"'none']};\n",
         "deep.js": b"x = " + b"[" * 2000 + b"Math.random()," * (n // 15) + b"]" * 2000 + b";\n",
-        "names.js": b"const {" + b"a," * (n // 2) + b"a} = require('m');\n",
+        # Each names file holds a trigger word, so the import resolver runs on it: one pattern
+        # per name made it quadratic (40 KB with 20,000 names took 17 s).
+        "names.js": b"// eval\nconst {" + b"a," * (n // 2) + b"a} = require('m');\n",
+        "pairs.js": b"// eval\nconst {" + b"a:b," * (n // 4) + b"a:b} = require('m');\n",
+        "imports.js": b"// eval\nimport {" + b"a," * (n // 2) + b"a} from 'm';\n",
     }
     result = run_isolated(
         "t_codebase_measured", _item(_zip(repo)), 30, 512 * MB, "strict", extra_modules=HELPERS
@@ -407,5 +411,6 @@ def test_js_match_heavy_files_in_strict_child() -> None:
         f"\n[measured] {sys.platform} strict 512 MB, JS match-heavy files: "
         f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB, {truncated}"
     )
-    assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 20.5
+    assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 15
     assert "js.eval" in stats["findings"] and "rule_cap" in truncated
+    assert "deadline" not in truncated and "import_cap" in truncated
