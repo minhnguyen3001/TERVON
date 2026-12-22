@@ -112,7 +112,7 @@ CASES = [
         _method("var f = javax.xml.parsers.DocumentBuilderFactory.newDefaultInstance();"),
         _method(
             "var f = javax.xml.parsers.DocumentBuilderFactory.newDefaultInstance();\n"
-            "f.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);"
+            'f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", Boolean.TRUE);'
         ),
     ),
     (
@@ -211,7 +211,8 @@ def test_every_java_rule_has_cases_and_a_pinned_table_entry() -> None:
     }
     assert {i: (RULES[i].cwe, RULES[i].severity) for i in ids} == expected
     assert {rule.language for rule in JAVA_RULES} == {"java"}
-    for i in ids:
+    assert RULES["java.insecure_random.test_path"].severity is Severity.INFO
+    for i in ids | {"java.insecure_random.test_path"}:
         text = (RULES[i].plain + RULES[i].explanation + RULES[i].remediation).lower()
         assert "safe" not in text, i
 
@@ -257,6 +258,19 @@ DETECTED = [
         3,
     ),
     (_method("Random r = new java.util.Random(42);"), 2),
+    (_method('stmt.execute(String.format("select %s", c));'), 2),
+    # Not enough on their own, or the value turns DTDs or entities on:
+    *(
+        (_method(f"DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\n{s}"), 2)
+        for s in (
+            "f.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);",
+            "f.setExpandEntityReferences(false);",
+            'f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", false);',
+            'f.setFeature("http://xml.org/sax/features/external-general-entities", true);',
+            "f.setProperty(XMLInputFactory.SUPPORT_DTD, true);",
+            'f.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "all");',
+        )
+    ),
 ]
 
 
@@ -275,10 +289,9 @@ NOT_FIRING = [
     _method("map.execute(c + 1);".replace("map.execute", "map.compute")),
     _method("Object o = new ObjectOutputStream(out);"),
     _method("ObjectInputStream s = wrap(in);"),
-    _method(
-        "DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\n"
-        "f.setExpandEntityReferences(false);"
-    ),
+    _method('stmt.execute(String.format("select 1"));'),  # only literal arguments
+    _method('stmt.execute(String.format("select %s", "x"));'),
+    _method('stmt.execute("select %s".formatted("x"));'),
     _method(
         "DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\n"
         'f.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");'
@@ -328,6 +341,18 @@ NOT_DETECTED = [
     _method('Cipher.getInstance("PBEWithMD5AndDES");'),
     _method("SchemaFactory s = SchemaFactory.newInstance(W3C);"),
     _method("conn.setHostnameVerifier(NoopHostnameVerifier.INSTANCE);"),
+    _method("builder.hostnameVerifier((h, s) -> true);"),  # OkHttp
+    _method("f = new SSLConnectionSocketFactory(ctx, (h, s) -> true);"),
+    _method('KeyGenerator.getInstance("DES");'),
+    _method('Key k = new SecretKeySpec(b, "DES");'),
+    _method('Cipher.getInstance("""\n    DES""");'),  # a text block
+    _method('stmt.execute(c ? "a" : "b" + d);'),
+    _method('stmt.execute("SELECT ".concat(c));'),
+    _method('stmt.execute(new StringBuilder("SELECT ").append(c).toString());'),
+    # An instance initialiser block is scoped to the class body: a setting in another method
+    # exempts it.
+    "class A { DocumentBuilderFactory f;\n{ f = DocumentBuilderFactory.newInstance(); }\n"
+    '  void h() { f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true); }\n}',
     _method("conn.setHostnameVerifier(this::allow);"),
     "class T {\n  public void checkServerTrusted(X509Certificate[] c, String a) {\n"
     "    try { inner.checkServerTrusted(c, a); } catch (CertificateException e) { }\n  }\n}\n",
@@ -456,3 +481,27 @@ def test_engine_runs_java_rules_on_java_files_only() -> None:
     got = sorted((f.rule_id, f.file_path, f.line_start) for f in findings if f.line_start)
     assert got == [("java.weak_hash", "src/A.java", 2)]
     assert all(f.confidence is None for f in findings)
+
+
+def test_insecure_random_in_test_folders_is_info_and_does_not_make_review() -> None:
+    from tervon.verdict import verdict
+
+    random = _method("int n = new Random().nextInt();").encode()
+    weak = _method('MessageDigest.getInstance("MD5");').encode()
+    tests_only = {"src/test/java/ATest.java": random, "docs/Example.java": random}
+    findings = CodebaseEngine().analyze(_zip({**tests_only, "src/Ok.java": b"class Ok {}\n"}))
+    hits = [(f.rule_id, f.severity) for f in findings.findings if f.line_start]
+    assert hits == [("java.insecure_random.test_path", Severity.INFO)] * 2
+    pairs = [("codebase", f.severity.value) for f in findings.findings]
+    assert verdict(pairs, "repository") == "no_rule_matched"
+
+    repo = {**tests_only, "src/main/java/A.java": random, "src/test/java/W.java": weak}
+    findings = CodebaseEngine().analyze(_zip(repo))
+    got = sorted((f.rule_id, f.file_path, f.severity) for f in findings.findings if f.line_start)
+    assert got == [
+        ("java.insecure_random", "src/main/java/A.java", Severity.LOW),
+        ("java.insecure_random.test_path", "docs/Example.java", Severity.INFO),
+        ("java.insecure_random.test_path", "src/test/java/ATest.java", Severity.INFO),
+        ("java.weak_hash", "src/test/java/W.java", Severity.MEDIUM),  # other rules keep theirs
+    ]
+    assert verdict([("codebase", "LOW")], "repository") == "review"

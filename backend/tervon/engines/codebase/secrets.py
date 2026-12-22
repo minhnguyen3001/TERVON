@@ -24,7 +24,7 @@ MAX_LINE = 10_000
 MAX_HITS = 50  # kept hits per pattern per file
 MAX_EXAMINED = 1000  # matches examined per pattern per file, kept or rejected
 _TEST_DIRS = {"test", "tests", "fixtures", "examples", "docs"}
-_TEST_SUFFIX = ".test_path"  # rules.py holds the lowered twin of every secret rule under it
+TEST_SUFFIX = ".test_path"  # rules.py holds the lowered twin of every rule given it
 
 
 class RawHit(NamedTuple):
@@ -123,9 +123,10 @@ def scan_secrets(path: str, text: str, budget: Budget | None = None) -> list[Raw
                 snippet = mask(m[2])
             found.append((line, m.start(), rule_id, snippet))
             kept += 1
-    suffix = _TEST_SUFFIX if _TEST_DIRS.intersection(_dirs(path)) else ""
+    suffix = TEST_SUFFIX if in_test_path(path) else ""
     return [RawHit(rule + suffix, line, snip) for line, _, rule, snip in sorted(found)]
 
 
-def _dirs(path: str) -> list[str]:
-    return path.replace("\\", "/").lower().split("/")[:-1]
+def in_test_path(path: str) -> bool:
+    """Whether the file is under a test, fixture, example or docs folder."""
+    return bool(_TEST_DIRS.intersection(path.replace("\\", "/").lower().split("/")[:-1]))

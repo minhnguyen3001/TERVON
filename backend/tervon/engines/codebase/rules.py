@@ -55,9 +55,9 @@ RULES: dict[str, Rule] = {
         "file past its limit of 20 findings or 1,000 matches looked at, or nested too deep to "
         "check, never examined, so some may be findings); import_cap names (imported names past "
         "the first 2,000 in braces in one file, not resolved, so calls through them may be "
-        "missed); too_deep files (code nested more than 60,000 levels deep, not checked by the "
-        "code rules); finding_cap findings (found but not listed, past "
-        "the limit of listed findings).",
+        "missed); too_deep files (files with code nested more than 60,000 levels deep; the code "
+        "rules did not check that deeper code, the rest of the file was checked); finding_cap "
+        "findings (found but not listed, past the limit of listed findings).",
         _SUMMARY_FIX,
         "TERVON did not fully check some files or lines, or did not list every finding: some "
         "parts were past a size, time or count limit.",
@@ -398,12 +398,13 @@ RULES |= {
         Severity.MEDIUM,
         "CWE-611",
         "A DocumentBuilderFactory, SAXParserFactory or XMLInputFactory is created, and the same "
-        "method (or, for a field, the class body) names no DTD or external-entity setting "
-        "(disallow-doctype-decl, external-general-entities, external-parameter-entities, "
-        "load-external-dtd, FEATURE_SECURE_PROCESSING, ACCESS_EXTERNAL_DTD, SUPPORT_DTD, "
-        "isSupportingExternalEntities or setExpandEntityReferences(false); TERVON does not check "
-        "the value set, and a comment naming one counts). With the defaults, an XML document "
-        "can make the parser read local files or contact other servers.",
+        "method (or, for a field or initialiser block, the class body) does not turn DTDs or "
+        "external entities off: disallow-doctype-decl set to true, external-general-entities, "
+        "external-parameter-entities, load-external-dtd, SUPPORT_DTD or "
+        'isSupportingExternalEntities set to false, or ACCESS_EXTERNAL_DTD set to "" '
+        "(FEATURE_SECURE_PROCESSING or setExpandEntityReferences(false) alone do not count; a "
+        "setting written in a comment counts). With the defaults, an XML document can make the "
+        "parser read local files or contact other servers.",
         "Turn DTDs off on the factory before use, for example "
         'setFeature("http://apache.org/xml/features/disallow-doctype-decl", true), or set '
         "XMLInputFactory.SUPPORT_DTD to false.",
@@ -452,3 +453,12 @@ RULES |= {
         "passwords or keys.",
     ),
 }
+
+# Under a test, fixture, example or docs folder (patterns hits go through the engine's
+# _TEST_TWINS), one severity lower: there predictable numbers are usually test data.
+RULES["java.insecure_random.test_path"] = RULES["java.insecure_random"]._replace(
+    severity=Severity.INFO,
+    plain=RULES["java.insecure_random"].plain
+    + " It is in a test, fixture, example or docs folder, where predictable numbers are "
+    "usually test data.",
+)

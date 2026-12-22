@@ -12,12 +12,18 @@ factories (TransformerFactory, SchemaFactory, XMLReaderFactory), a factory harde
 method than the one that creates it (or through a helper variable naming the feature),
 ObjectInputStream subclasses created by name, a trust manager that catches and ignores the
 error, a `verify` or `checkServerTrusted` body that does more than return, a HostnameVerifier
-given as a method reference or after the first variable of its declaration.
+given as a method reference, after the first variable of its declaration, to OkHttp's
+`.hostnameVerifier(...)` or to `new SSLConnectionSocketFactory(ctx, ...)`, weak algorithms
+named to KeyGenerator or SecretKeySpec, algorithm names in text blocks, a query argument built
+with `?:`, `.concat(...)` or a StringBuilder. A factory created in an instance initialiser
+block (`{ ... }` in a class) is scoped to the whole class body, so a setting in any method of
+the class exempts it.
 Known false positives: exec and the SQL methods fire on any name in the argument (a constant
 too) and SQL on any object's execute*/addBatch/prepare*; every ObjectInputStream is reported,
 also with an ObjectInputFilter set; every java.util.Random, Math.random and ThreadLocalRandom
-is reported, whatever the numbers are for. A setting named only in a comment, or
-FEATURE_SECURE_PROCESSING alone, counts as hardening (a possible miss).
+is reported, whatever the numbers are for (the engine lowers it to INFO under test, fixture,
+example and docs folders). A DTD setting written in a comment with its value counts as
+hardening (a possible miss).
 """
 
 import re
@@ -42,13 +48,20 @@ _SCOPES = {
     "static_initializer",
 }
 _BODIES = {"class_body", "enum_body", "interface_body", "record_body"}  # a field's scope
-# Any of these in the same method (or class body, for a field) counts as disabling DTDs; which
-# value is set is not checked.
+# One of these settings, with the value that turns DTDs or external entities off, in the same
+# method (or class body, for a field or initialiser block). FEATURE_SECURE_PROCESSING and
+# setExpandEntityReferences(false) alone do not count; a name held in a helper constant is not
+# followed.
+_OFF = rb"\s*,\s*(?:false|Boolean\.FALSE)"
 _HARDENED = re.compile(
-    rb"disallow-doctype-decl|external-general-entities|external-parameter-entities"
-    rb"|load-external-dtd|FEATURE_SECURE_PROCESSING|ACCESS_EXTERNAL_DTD|SUPPORT_DTD|supportDTD"
-    rb"|IS_SUPPORTING_EXTERNAL_ENTITIES|isSupportingExternalEntities"
-    rb"|setExpandEntityReferences\s*\(\s*false"
+    rb'disallow-doctype-decl"\s*,\s*(?:true|Boolean\.TRUE)'
+    rb'|(?:external-general-entities|external-parameter-entities|load-external-dtd)"'
+    + _OFF
+    + rb"|(?:SUPPORT_DTD|IS_SUPPORTING_EXTERNAL_ENTITIES)"
+    + _OFF
+    + rb'|(?:supportDTD|isSupportingExternalEntities)"'
+    + _OFF
+    + rb'|ACCESS_EXTERNAL_DTD\s*,\s*""'
 )
 
 
@@ -94,10 +107,12 @@ _SQL_METHODS = " ".join(
         "prepareCall"
     ).split()
 )
+# Joined with +, or String.format/.formatted whose arguments are not all literals (the text a
+# .formatted is called on is not checked).
 _SQL = (
-    "(method_invocation name: (identifier) @m arguments: (argument_list ."
-    ' [(binary_expression operator: "+") (method_invocation name: (identifier) @f'
-    ' (#any-of? @f "format" "formatted"))] @nonliteral)'
+    "(method_invocation name: (identifier) @m arguments: (argument_list . [(binary_expression"
+    ' operator: "+") @nonliteral (method_invocation name: (identifier) @f arguments:'
+    ' (argument_list) @nonliteral (#any-of? @f "format" "formatted"))])'
     f" (#any-of? @m {_SQL_METHODS})) @hit"
 )
 _FACTORIES = "newInstance newDefaultInstance newNSInstance newDefaultNSInstance newFactory"

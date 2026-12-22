@@ -23,7 +23,7 @@ from tervon.engines.codebase.lang_javascript import scan as scan_javascript
 from tervon.engines.codebase.lang_python import scan as scan_python
 from tervon.engines.codebase.parsers import parse_bounded
 from tervon.engines.codebase.rules import RULES
-from tervon.engines.codebase.secrets import RawHit, scan_secrets
+from tervon.engines.codebase.secrets import TEST_SUFFIX, RawHit, in_test_path, scan_secrets
 from tervon.intake.archives import UnsafeArchive, UploadTooLarge, read_zip_safely
 from tervon.intake.types import InputType
 
@@ -40,6 +40,7 @@ _SCANNERS: dict[str, Callable[..., list[RawHit]]] = {  # pattern-rule scan of a 
     "typescript": partial(scan_javascript, "typescript"),
     "java": scan_java,
 }
+_TEST_TWINS = {"java.insecure_random"}  # lowered under test folders, like secrets (rules.py)
 _RANK = {severity: rank for rank, severity in enumerate(Severity)}  # INFO lowest
 
 
@@ -101,9 +102,18 @@ class CodebaseEngine:
                 if tree.root_node.has_error:
                     budget.skip(SkipReason.PARSE_ERROR)  # an ERROR tree is never treated as clean
                 if scanner := _SCANNERS.get(kind.language):
-                    hits.extend(_finding(path, h) for h in scanner(tree, data, budget))
+                    found = scanner(tree, data, budget)
+                    if in_test_path(path):
+                        found = [_test_twin(h) for h in found]
+                    hits.extend(_finding(path, h) for h in found)
                 del tree  # one tree at a time
         return EngineResult(findings=tuple(report(hits, budget, counts, analysed)), indicators=())
+
+
+def _test_twin(hit: RawHit) -> RawHit:
+    if hit.rule_id not in _TEST_TWINS:
+        return hit
+    return hit._replace(rule_id=hit.rule_id + TEST_SUFFIX)
 
 
 def _strip_top_folder(files: dict[str, bytes]) -> dict[str, bytes]:

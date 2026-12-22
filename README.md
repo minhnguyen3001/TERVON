@@ -39,7 +39,8 @@ miss real phishing, secrets or vulnerable code (the code rules match one call as
 Python and JavaScript imports resolved and Java classes matched by name, do not follow values
 across lines or files and miss renamed, indirect or unusually written calls) and can flag
 legitimate pages, placeholder values or code that is fine in its context (for example any
-java.util.Random, even where predictable numbers are fine). TERVON makes no claims about
+java.util.Random, even where predictable numbers are fine; under test, fixture, example and
+docs folders it is listed as INFO only). TERVON makes no claims about
 detection accuracy or performance.
 
 ## Do not upload private material

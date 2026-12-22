@@ -12,6 +12,7 @@ from tervon.engines.codebase import CodebaseEngine
 from tervon.engines.codebase.budget import Budget
 from tervon.engines.codebase.lang_java import scan as scan_java
 from tervon.engines.codebase.lang_javascript import scan as scan_javascript
+from tervon.engines.codebase.lang_python import scan as scan_python
 from tervon.engines.codebase.parsers import parse
 from tervon.engines.codebase.patterns import (
     MAX_DEPTH,
@@ -201,3 +202,14 @@ def test_code_past_max_depth_is_counted_and_the_query_stays_fast() -> None:
     hits = scan_java(parse("java", java), java, budget)  # 930 KB; took 15.8 s
     assert time.perf_counter() - t0 < 5
     assert [h.line for h in hits] == [3] and budget.skipped == {"too_deep": 1}  # not past it
+
+
+def test_a_match_just_under_max_depth_is_found_and_just_over_is_counted() -> None:
+    def scan_nested(n: int) -> tuple[list[str], dict[str, int]]:
+        data = b"x = " + b"[" * n + b"eval(a)" + b"]" * n + b"\n"
+        budget = Budget(60)
+        hits = scan_python(parse("python", data), data, budget)
+        return [h.rule_id for h in hits], dict(budget.skipped)
+
+    assert scan_nested(MAX_DEPTH - 10) == (["py.eval_exec"], {})  # the call is 59,994 deep
+    assert scan_nested(MAX_DEPTH + 5) == ([], {"too_deep": 1})  # lost, and counted
