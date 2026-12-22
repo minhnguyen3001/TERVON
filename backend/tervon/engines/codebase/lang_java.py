@@ -15,18 +15,22 @@ error, a `verify` or `checkServerTrusted` body that does more than return, a Hos
 given as a method reference, after the first variable of its declaration, to OkHttp's
 `.hostnameVerifier(...)` or to `new SSLConnectionSocketFactory(ctx, ...)`, weak algorithms
 named to KeyGenerator or SecretKeySpec, algorithm names in text blocks, a query argument built
-with `?:`, `.concat(...)` or a StringBuilder. A factory created in an instance initialiser
-block (`{ ... }` in a class) is scoped to the whole class body, so a setting in any method of
-the class exempts it.
+with `?:`, `.concat(...)` or a StringBuilder, `x.formatted(...)` where only `x` is not
+literal (the text .formatted is called on is not checked), and String.format arguments that
+are not names (`new Foo()`, `-1`, `null`, `String.class` count as written out). A factory
+created in an instance initialiser block (`{ ... }` in a class) is scoped to the whole class
+body, so a setting in any method of the class exempts it.
 Known false positives: exec and the SQL methods fire on any name in the argument (a constant
 too) and SQL on any object's execute*/addBatch/prepare*; every ObjectInputStream is reported,
 also with an ObjectInputFilter set; every java.util.Random, Math.random and ThreadLocalRandom
-is reported, whatever the numbers are for (the engine lowers it to INFO under test, fixture,
-example and docs folders). A DTD setting written in a comment with its value counts as
+is reported, whatever the numbers are for (the engine lowers it to INFO when any folder in the
+path is named test, tests, fixtures, examples or docs); `String.format(Locale.US, ...)` fires
+because Locale.US is a name. A DTD setting written in a comment with its value counts as
 hardening (a possible miss).
 """
 
 import re
+from bisect import bisect_left
 from functools import lru_cache, partial
 
 import tree_sitter
@@ -49,19 +53,33 @@ _SCOPES = {
 }
 _BODIES = {"class_body", "enum_body", "interface_body", "record_body"}  # a field's scope
 # One of these settings, with the value that turns DTDs or external entities off, in the same
-# method (or class body, for a field or initialiser block). FEATURE_SECURE_PROCESSING and
+# method (or class body, for a field or initialiser block); ACCESS_EXTERNAL_DTD also in its
+# string spelling. FEATURE_SECURE_PROCESSING and
 # setExpandEntityReferences(false) alone do not count; a name held in a helper constant is not
 # followed.
-_OFF = rb"\s*,\s*(?:false|Boolean\.FALSE)"
+_END = rb"(?![\w$])"  # `true`, not `trueValue`
+_OFF = rb"\s*,\s*(?:false|Boolean\.FALSE)" + _END
+# Every alternative starts with its own text, so `re` can skip ahead to a first character
+# (a grouped first alternative made this regex about 12 times slower per byte).
 _HARDENED = re.compile(
     rb'disallow-doctype-decl"\s*,\s*(?:true|Boolean\.TRUE)'
-    rb'|(?:external-general-entities|external-parameter-entities|load-external-dtd)"'
-    + _OFF
-    + rb"|(?:SUPPORT_DTD|IS_SUPPORTING_EXTERNAL_ENTITIES)"
-    + _OFF
-    + rb'|(?:supportDTD|isSupportingExternalEntities)"'
-    + _OFF
-    + rb'|ACCESS_EXTERNAL_DTD\s*,\s*""'
+    + _END
+    + b"|".join(
+        (b"",)
+        + tuple(
+            key + _OFF
+            for key in (
+                b'external-general-entities"',
+                b'external-parameter-entities"',
+                b'load-external-dtd"',
+                b"SUPPORT_DTD",
+                b"IS_SUPPORTING_EXTERNAL_ENTITIES",
+                b'supportDTD"',
+                b'isSupportingExternalEntities"',
+            )
+        )
+    )
+    + rb'|ACCESS_EXTERNAL_DTD\s*,\s*""|accessExternalDTD"\s*,\s*""'
 )
 
 
@@ -207,22 +225,25 @@ def _not_a_runtime(hit: Node, source: bytes, _resolve: Resolve) -> bool:
 def _hardened_scope(
     root: Node,
     budget: Budget,
-    seen: dict[tuple[int, int], bool],
+    found: list[list[int]],
     hit: Node,
     source: bytes,
     _resolve: Resolve,
 ) -> bool:
-    """Exempt when the method (or static block, or class body for a field) that creates the
-    factory also names a DTD or external-entity setting. The scope is found going down from
-    the root (Node.parent costs a walk from the root each time, so going up is quadratic)."""
+    """Exempt when the method (or static block, or class body for a field or initialiser block)
+    that creates the factory also turns DTDs or external entities off. The file is searched once
+    for those settings (`found` holds their offsets); a scope is hardened if one lies inside it.
+    The scope is found going down from the root (Node.parent costs a walk from the root each
+    time, so going up is quadratic)."""
+    if not found:
+        found.append([m.start() for m in _HARDENED.finditer(source)])
     scope = root
     node: Node | None = root
     for _ in range(_WALK):
         if node is None or node == hit:
-            key = (scope.start_byte, scope.end_byte)
-            if key not in seen:  # each scope's text is searched once per file
-                seen[key] = _HARDENED.search(source, scope.start_byte, scope.end_byte) is not None
-            return seen[key]
+            offsets = found[0]
+            i = bisect_left(offsets, scope.start_byte)
+            return i < len(offsets) and offsets[i] < scope.end_byte
         if node.type in _SCOPES or (node.type in _BODIES and scope.type not in _SCOPES):
             scope = node
         node = node.child_with_descendant(hit)
@@ -289,7 +310,7 @@ RULES = (
 
 def scan(tree: tree_sitter.Tree, source: bytes, budget: Budget) -> list[RawHit]:
     per_file = {  # exempt checks bound to this file's tree and budget
-        _XXE_ID: partial(_hardened_scope, tree.root_node, budget, {}),
+        _XXE_ID: partial(_hardened_scope, tree.root_node, budget, []),
         _TRUST_ID: partial(_trusts_anything, budget),
     }
     rules = [r._replace(exempt=per_file[r.rule_id]) if r.rule_id in per_file else r for r in RULES]

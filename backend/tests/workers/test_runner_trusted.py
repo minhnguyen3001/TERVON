@@ -74,6 +74,13 @@ def test_forged_secret_severity_is_rejected_either_way() -> None:
     assert _trusted("codebase", _child("secret.aws_access_key.lowered")) is None
 
 
+def test_forged_random_test_twin_is_pinned_to_info() -> None:
+    pinned = _trusted("codebase", _child("java.insecure_random.test_path"))  # child: CRITICAL
+    assert pinned is not None and pinned.severity is Severity.INFO
+    assert pinned.plain == RULES["java.insecure_random.test_path"].plain
+    assert _trusted("codebase", _child("java.insecure_random.test_path.test_path")) is None
+
+
 def test_codebase_file_path_is_sanitised_by_the_runner() -> None:
     forged = replace(_child("code.inventory"), file_path="/../a/‮b\x1b.py")
     pinned = _trusted("codebase", forged)

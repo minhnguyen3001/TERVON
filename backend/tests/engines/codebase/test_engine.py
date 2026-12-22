@@ -536,3 +536,26 @@ def test_java_match_heavy_files_in_strict_child() -> None:
     for rule_id in ("java.xxe_default_factory", "java.trust_all_certs"):
         assert rule_id in stats["findings"], rule_id
     assert "rule_cap" in truncated and "too_deep" in truncated and "deadline" not in truncated
+
+
+@linux_only
+def test_java_nested_hardened_scopes_in_strict_child() -> None:
+    # Three 990 KB files of 1,000 nested factory scopes that overlap, each holding an 850 KB
+    # filler before its one hardening line. With every scope searched on its own they used the
+    # whole deadline (20.01 s) and the file after them was never read.
+    from tests.engines.codebase.test_java_rules import _nested_factories
+
+    hostile = _nested_factories("a" * 850_000).encode()
+    repo = {f"A{i}.java": hostile for i in range(3)}
+    repo["Z.java"] = b"class Z { void m() {\nint n = new Random().nextInt();\n} }\n"
+    result = run_isolated(
+        "t_codebase_measured", _item(_zip(repo)), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, nested hardened Java scopes: "
+        f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB, {truncated}"
+    )
+    assert "java.insecure_random" in stats["findings"] and "deadline" not in truncated
+    assert "java.xxe_default_factory" not in stats["findings"] and stats["seconds"] < 10

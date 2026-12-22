@@ -259,6 +259,7 @@ DETECTED = [
     ),
     (_method("Random r = new java.util.Random(42);"), 2),
     (_method('stmt.execute(String.format("select %s", c));'), 2),
+    (_method('stmt.execute(String.format(Locale.US, "x %s", "a"));'), 2),  # known: a name
     # Not enough on their own, or the value turns DTDs or entities on:
     *(
         (_method(f"DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\n{s}"), 2)
@@ -269,6 +270,8 @@ DETECTED = [
             'f.setFeature("http://xml.org/sax/features/external-general-entities", true);',
             "f.setProperty(XMLInputFactory.SUPPORT_DTD, true);",
             'f.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "all");',
+            'f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", trueValue);',
+            'f.setFeature("http://xml.org/sax/features/external-general-entities", falseish);',
         )
     ),
 ]
@@ -292,6 +295,10 @@ NOT_FIRING = [
     _method('stmt.execute(String.format("select 1"));'),  # only literal arguments
     _method('stmt.execute(String.format("select %s", "x"));'),
     _method('stmt.execute("select %s".formatted("x"));'),
+    _method(
+        "DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\n"
+        'f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", "");'
+    ),
     _method(
         "DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\n"
         'f.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");'
@@ -348,6 +355,8 @@ NOT_DETECTED = [
     _method('Cipher.getInstance("""\n    DES""");'),  # a text block
     _method('stmt.execute(c ? "a" : "b" + d);'),
     _method('stmt.execute("SELECT ".concat(c));'),
+    _method('stmt.execute(c.formatted("x"));'),  # the text .formatted is called on
+    _method('stmt.execute(String.format("x %s", new Foo()));'),  # not a name
     _method('stmt.execute(new StringBuilder("SELECT ").append(c).toString());'),
     # An instance initialiser block is scoped to the class body: a setting in another method
     # exempts it.
@@ -505,3 +514,34 @@ def test_insecure_random_in_test_folders_is_info_and_does_not_make_review() -> N
         ("java.weak_hash", "src/test/java/W.java", Severity.MEDIUM),  # other rules keep theirs
     ]
     assert verdict([("codebase", "LOW")], "repository") == "review"
+
+
+def _nested_factories(filler: str, levels: int = 1_000) -> str:
+    """Nested scopes that each create a factory, with one hardening line deep inside, after a
+    big filler: every scope is exempt, and the scopes overlap (each holds the filler)."""
+    factory = "DocumentBuilderFactory f = DocumentBuilderFactory.newInstance(); "
+    level = "new Object() { void m() { " + factory
+    harden = 'f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);'
+    body = level * levels + "/*" + filler + "*/\n" + harden + " } };" * levels
+    return "class A { void z() {\n" + body + "} }\n"
+
+
+@pytest.mark.parametrize(
+    "unit", ["a", 'disallow-doctype-decl" ,  x\n', "SUPPORT_DTD , fals external-general-entities\n"]
+)
+def test_nested_hardened_scopes_are_searched_once(unit: str) -> None:
+    # Each overlapping scope used to be searched on its own: about 11 to 15 s for this 990 KB
+    # file with the grouped regex. The file is now searched once.
+    source = _nested_factories(unit * (850_000 // len(unit)))
+    budget = Budget(60)
+    t0 = time.perf_counter()
+    assert _scan(source, budget) == []
+    assert time.perf_counter() - t0 < 2  # measured well under 0.5 s
+    assert set(budget.skipped) <= {"rule_cap"}
+
+
+def test_every_test_twin_has_a_pinned_table_entry() -> None:
+    from tervon.engines.codebase import _TEST_TWINS
+    from tervon.engines.codebase.secrets import TEST_SUFFIX
+
+    assert _TEST_TWINS and all(f"{i}{TEST_SUFFIX}" in RULES for i in _TEST_TWINS)

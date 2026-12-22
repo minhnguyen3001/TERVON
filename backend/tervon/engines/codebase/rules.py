@@ -375,8 +375,10 @@ RULES |= {
         "CWE-89",
         "The first argument of a method named execute, executeQuery, executeUpdate, "
         "executeLargeUpdate, addBatch, prepareStatement or prepareCall (on any object, usually a "
-        "JDBC Statement or Connection) is built by joining text with +, String.format or "
-        ".formatted. If any part comes from outside, an attacker can change the query.",
+        "JDBC Statement or Connection) is built by joining text with +, or is String.format or "
+        ".formatted with an argument that is not written out in full (any name counts, also "
+        "Locale.US; the text .formatted is called on is not checked). If any part comes from "
+        "outside, an attacker can change the query.",
         "Use a PreparedStatement with ? placeholders and set the values with setString, setInt "
         "and similar methods.",
         "TERVON found what looks like a database query built by joining text, which can allow "
@@ -447,7 +449,9 @@ RULES |= {
         "CWE-338",
         "java.util.Random is created, or Math.random or ThreadLocalRandom.current is called "
         "(TERVON does not check what the numbers are used for). These are predictable and must "
-        "not make tokens, passwords, keys or session ids; for other uses this can be fine.",
+        "not make tokens, passwords, keys or session ids; for other uses this can be fine. In a "
+        "file with any folder in its path named test, tests, fixtures, examples or docs (also "
+        "inside src/main), it is listed as INFO.",
         "Use java.security.SecureRandom wherever the number must be hard to guess.",
         "TERVON found a predictable random number generator; it matters if it makes tokens, "
         "passwords or keys.",
