@@ -109,7 +109,8 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
         "Encoded or split secrets",
         "Secrets in version-control history",
         "Files in build, dist, target and other vendored folders",
-        "Code security rules for languages other than Python",
+        "Code security rules for languages other than Python, JavaScript and TypeScript",
+        "Code in .tsx files and in scripts inside HTML files",
         "Values followed across lines, functions or files",
         "Renamed or indirect calls, star imports and relative imports",
     )

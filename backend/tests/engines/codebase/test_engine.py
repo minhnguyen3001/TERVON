@@ -323,3 +323,89 @@ def test_python_heavy_repository_in_strict_child() -> None:
         assert truncated == "Skipped: finding_cap 700"
     else:
         assert re.fullmatch(r"Skipped: deadline \d+(, finding_cap \d+)?", truncated)
+
+
+_JS_UNIT = b"""const cp = require('child_process');
+const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
+function handler(req, res, db, el, document) {
+  const v = eval('1 + 1') + new Function('return 1')();
+  setTimeout(() => cp.exec('ls -l'), 10);
+  el.innerHTML = '<b>ok</b>';
+  document.write('<p>hi</p>');
+  const props = { dangerouslySetInnerHTML: { __html: '<i>x</i>' } };
+  db.query('SELECT * FROM t WHERE id = $1', [req.id]);
+  const opts = { rejectUnauthorized: true, agent: process.env.NODE_TLS_REJECT_UNAUTHORIZED };
+  const n = Math.random() * crypto.createHash('sha256').update(String(v)).digest().length;
+  const claims = jwt.verify(req.token, req.key, { algorithms: ['HS256'], none: false });
+  return res.json({ v, n, props, opts, claims, d: jwt.decode });
+}
+"""
+
+
+def _js_heavy_repository() -> bytes:
+    # 1000 JavaScript and TypeScript files of about 49 KB, each naming every rule's trigger
+    # words (so no rule is skipped by its word filter) in safe-shaped code, plus one eval(cmd).
+    body = _JS_UNIT * (49_000 // len(_JS_UNIT)) + b"eval(cmd);\n"
+    files = {f"repo/src/m{i:03d}.{('js', 'ts')[i % 2]}": body for i in range(1000)}
+    assert 45 * MB < sum(len(d) for d in files.values()) <= 50 * MB
+    return _zip(files)
+
+
+def test_js_heavy_unit_is_safe_shaped() -> None:
+    from tervon.engines.codebase.lang_javascript import scan as scan_js
+    from tervon.engines.codebase.parsers import parse
+
+    for language in ("javascript", "typescript"):
+        tree = parse(language, _JS_UNIT)
+        assert not tree.root_node.has_error
+        assert scan_js(language, tree, _JS_UNIT, Budget(60)) == []
+
+
+@linux_only
+def test_js_heavy_repository_in_strict_child() -> None:
+    data = _js_heavy_repository()
+    t0 = time.perf_counter()
+    result = run_isolated(
+        "t_codebase_measured", _item(data), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    seconds = time.perf_counter() - t0
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, JS/TS-heavy repository: "
+        f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
+        f"peak RSS {stats['rss_peak'] / MB:.1f} MB, truncated: {truncated}"
+    )
+    assert seconds < 30 and stats["rss_peak"] < 512 * MB
+    assert "js.eval" in stats["findings"]  # the one vulnerable line of the files read
+    # 1000 hits, 300 listed: finding_cap 700. On a slow or loaded machine the deadline may cut
+    # files (counted), so fewer hits and a smaller cap (or none).
+    if "deadline" not in truncated:
+        assert truncated == "Skipped: finding_cap 700"
+    else:
+        assert re.fullmatch(r"Skipped: deadline \d+(, finding_cap \d+)?", truncated)
+
+
+@linux_only
+def test_js_match_heavy_files_in_strict_child() -> None:
+    # Files of about 1 MB that make many query matches each (matches are held in a list).
+    n = 990_000
+    repo = {
+        "eval.js": b"eval(x);\n" * (n // 9),
+        "args.js": b"new Function(" + b"a," * (n // 2) + b"a);\n",
+        "none.js": b"x = {algorithms: [" + b"'none'," * (n // 7) + b"'none']};\n",
+        "deep.js": b"x = " + b"[" * 2000 + b"Math.random()," * (n // 15) + b"]" * 2000 + b";\n",
+        "names.js": b"const {" + b"a," * (n // 2) + b"a} = require('m');\n",
+    }
+    result = run_isolated(
+        "t_codebase_measured", _item(_zip(repo)), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, JS match-heavy files: "
+        f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB, {truncated}"
+    )
+    assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 20.5
+    assert "js.eval" in stats["findings"] and "rule_cap" in truncated

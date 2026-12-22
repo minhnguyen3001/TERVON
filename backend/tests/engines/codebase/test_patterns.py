@@ -4,6 +4,8 @@ All sources are synthetic and only parsed."""
 import io
 import zipfile
 
+from pytest import MonkeyPatch
+
 from tervon.engines.base import AnalysisInput
 from tervon.engines.codebase import CodebaseEngine
 from tervon.engines.codebase.budget import Budget
@@ -133,11 +135,13 @@ def test_secret_across_the_snippet_cut_hides_the_line() -> None:
         assert snippet == "(line not shown: it may hold a secret)"
 
 
-def test_combined_queries_compiled_per_process_are_bounded() -> None:
+def test_combined_queries_compiled_per_process_are_bounded(monkeypatch: MonkeyPatch) -> None:
     from itertools import combinations
 
     from tervon.engines.codebase import patterns
     from tervon.engines.codebase.lang_python import RULES as PY_RULES
+
+    monkeypatch.setattr(patterns, "_COMBINED", {})  # other tests' files filled it already
 
     words = [r.words[0] for r in PY_RULES]
     for n in range(1, 4):

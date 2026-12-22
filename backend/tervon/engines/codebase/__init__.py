@@ -5,18 +5,20 @@ the Settings defaults (the API already checked the zip with those). Files are wa
 order and parsed one at a time; each tree is dropped before the next file. Every limit hit is
 counted in a `code.truncated` finding. Every text file (not binary, vendored or minified) is
 scanned for secrets (secrets.py): a secret's evidence is its masked value. A parsed file in a
-language with pattern rules (lang_python.py) is scanned by them, also when its tree has syntax
-errors; their evidence is the source line, cut and cleaned (patterns.py). Finding paths go
-through display_path. Other finding text here is fixed and carries counts and fixed kind names
-only, never names or content from the input.
+language with pattern rules (lang_python.py, lang_javascript.py) is scanned by them, also when
+its tree has syntax errors; their evidence is the source line, cut and cleaned (patterns.py).
+Finding paths go through display_path. Other finding text here is fixed and carries counts and
+fixed kind names only, never names or content from the input.
 """
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 
 from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severity
 from tervon.engines.codebase.budget import Budget, SkipReason
 from tervon.engines.codebase.files import FileKind, classify, display_path
+from tervon.engines.codebase.lang_javascript import scan as scan_javascript
 from tervon.engines.codebase.lang_python import scan as scan_python
 from tervon.engines.codebase.parsers import parse_bounded
 from tervon.engines.codebase.rules import RULES
@@ -31,7 +33,11 @@ _BINARY_SNIFF = 8192
 FILE_SECONDS = 3.0  # one file's parse; a file past it is skipped as parse_limit
 _SKIPPED_KINDS = {FileKind.VENDOR: SkipReason.VENDOR, FileKind.MINIFIED: SkipReason.MINIFIED}
 _NOT_TEXT = {FileKind.BINARY, FileKind.VENDOR, FileKind.MINIFIED}  # every other file is scanned
-_SCANNERS = {"python": scan_python}  # language -> pattern-rule scan of a parsed file
+_SCANNERS: dict[str, Callable[..., list[RawHit]]] = {  # pattern-rule scan of a parsed file
+    "python": scan_python,
+    "javascript": partial(scan_javascript, "javascript"),
+    "typescript": partial(scan_javascript, "typescript"),
+}
 _RANK = {severity: rank for rank, severity in enumerate(Severity)}  # INFO lowest
 
 

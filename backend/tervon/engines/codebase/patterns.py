@@ -5,7 +5,7 @@ names (tests pin that they filter in the pinned tree-sitter). Optional captures 
 - `@nonliteral`: the match is dropped when this node (a keyword argument's value) is a plain
   literal: no identifier inside, not counting attribute names (`'a {}'.format('b')`);
 - `@callee`: with `calls` set, the callee's dotted name, after the file's Resolver (import
-  aliases), must be one of `calls`.
+  aliases), must be one of `calls` (a pattern of the rule without `@callee` is not checked).
 `exempt(hit, source, resolve)` may drop a match. With `words` set, the rule is only run on a
 file whose bytes contain one of them (every match needs one: a name the query looks for).
 
@@ -39,6 +39,7 @@ _WALK = 2000  # nodes looked at to tell a literal; past it the node counts as no
 _LONG = 100  # a hit this many bytes into its line is shown from the hit
 _SECRET_LINE = "(line not shown: it may hold a secret)"
 _SECRET_WINDOW = 4096  # bytes of the line checked for secrets (a longer token past it is not)
+_NAMES = {"identifier", "this", "super", "shorthand_property_identifier"}  # values, not literals
 _DOTTED = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*")
 
 Node = tree_sitter.Node
@@ -103,7 +104,7 @@ def _literal(node: Node | None) -> bool:
         if not stack:
             return True
         current = stack.pop()
-        if current.type == "identifier":
+        if current.type in _NAMES:
             return False
         if current.type == "attribute":  # `'a'.strip`: the attribute's own name is not a value
             stack.extend(n for n in (current.child_by_field_name("object"),) if n is not None)
@@ -198,7 +199,8 @@ def run_rules(
             continue
         if "nonliteral" in caps and _literal(caps["nonliteral"][0]):
             continue
-        if rule.calls and full_name(source, caps["callee"][0], resolve) not in rule.calls:
+        callee = caps.get("callee")
+        if rule.calls and callee and full_name(source, callee[0], resolve) not in rule.calls:
             continue
         if rule.exempt is not None and rule.exempt(hit, source, resolve):
             continue

@@ -113,8 +113,26 @@ _PY_LIMITS = (
 )
 
 
-def _code(severity: Severity, cwe: str, explanation: str, remediation: str, plain: str) -> Rule:
-    return Rule(severity, cwe, "code", explanation + _PY_LIMITS, remediation, plain)
+_JS_LIMITS = (
+    " TERVON matches the code as written in one line of JavaScript or TypeScript, with the "
+    "file's require and import lines resolved; it does not follow values across lines or files, "
+    "renamed or indirect calls, and it did not run the code."
+)
+
+
+def _code(
+    severity: Severity,
+    cwe: str,
+    explanation: str,
+    remediation: str,
+    plain: str,
+    limits: str = _PY_LIMITS,
+) -> Rule:
+    return Rule(severity, cwe, "code", explanation + limits, remediation, plain)
+
+
+def _js(severity: Severity, cwe: str, explanation: str, remediation: str, plain: str) -> Rule:
+    return _code(severity, cwe, explanation, remediation, plain, _JS_LIMITS)
 
 
 RULES |= {
@@ -219,5 +237,106 @@ RULES |= {
         "can create that file first.",
         "Use tempfile.mkstemp or tempfile.NamedTemporaryFile, which create the file at once.",
         "TERVON found an old way of making temporary file names that others can race.",
+    ),
+}
+
+RULES |= {
+    "js.eval": _js(
+        Severity.HIGH,
+        "CWE-95",
+        "eval is called on text, or Function or new Function on a function body (the last "
+        "argument), that is not written out in full in the call, or setTimeout or setInterval "
+        "is given joined or template text instead of a function (TERVON does not check what a "
+        "name holds). If any part of that text comes from outside, an attacker can run their "
+        "own JavaScript.",
+        "Do not run text as code. Parse the data you need (for example with JSON.parse), pass "
+        "a function to setTimeout and setInterval, or map allowed names to functions.",
+        "TERVON found code that runs text as JavaScript, where the text is not written out in "
+        "full in the call.",
+    ),
+    "js.child_process_exec": _js(
+        Severity.HIGH,
+        "CWE-78",
+        "child_process exec or execSync runs a command line through the shell, and the command "
+        "is not written out in full in the call (TERVON does not check what a name holds). If "
+        "any part of it comes from outside, an attacker can add their own commands.",
+        "Use execFile or spawn with a list of arguments and no shell, and check every argument "
+        "against what you expect.",
+        "TERVON found code that runs a shell command that is not written out in full in the call.",
+    ),
+    "js.inner_html": _js(
+        Severity.HIGH,
+        "CWE-79",
+        "innerHTML or outerHTML is set, or document.write or document.writeln is called, with a "
+        "value that is not written out in full in the code (TERVON does not check whether it "
+        "was cleaned first). If any part of it comes from outside, an attacker can add their "
+        "own script to the page.",
+        "Set textContent for text, build elements with the DOM, or clean the HTML with a "
+        "maintained sanitiser before inserting it.",
+        "TERVON found code that puts HTML into a page from a value that is not written out in "
+        "full, which can allow cross-site scripting.",
+    ),
+    "js.dangerously_set_inner_html": _js(
+        Severity.HIGH,
+        "CWE-79",
+        "React's dangerouslySetInnerHTML is given a value that is not written out in full in "
+        "the code (TERVON does not check whether it was cleaned first). If any part of it comes "
+        "from outside, an attacker can add their own script to the page.",
+        "Render the text as normal React children, or clean the HTML with a maintained "
+        "sanitiser before passing it.",
+        "TERVON found a React component that inserts raw HTML from a value that is not written "
+        "out in full, which can allow cross-site scripting.",
+    ),
+    "js.sql_concat": _js(
+        Severity.HIGH,
+        "CWE-89",
+        "The first argument of a function or method named query (on any object, usually a "
+        "database client) is built by joining text with + or a template literal with ${...}. "
+        "If any part comes from outside, an attacker can change the query.",
+        "Use placeholders and pass the values separately, for example "
+        "db.query('SELECT ... WHERE id = $1', [value]).",
+        "TERVON found what looks like a database query built by joining text, which can allow "
+        "SQL injection.",
+    ),
+    "js.tls_reject_unauthorized_off": _js(
+        Severity.HIGH,
+        "CWE-295",
+        "rejectUnauthorized is set to false, or NODE_TLS_REJECT_UNAUTHORIZED is set to 0, which "
+        "turns off checking of the server's TLS certificate. Anyone on the network path can "
+        "then read or change the traffic.",
+        "Remove the setting. For a private certificate authority, pass its certificate with "
+        "the ca option.",
+        "TERVON found a connection that does not check the server's certificate.",
+    ),
+    "js.math_random_secret": _js(
+        Severity.MEDIUM,
+        "CWE-338",
+        "Math.random is called inside a function whose name (or the name it is given to) "
+        "contains token, secret or password. Math.random is predictable and must not make "
+        "secrets.",
+        "Use crypto.randomBytes, crypto.randomUUID or crypto.getRandomValues.",
+        "TERVON found a predictable random number used where the name suggests a token, "
+        "secret or password.",
+    ),
+    "js.weak_hash": _js(
+        Severity.MEDIUM,
+        "CWE-327",
+        "createHash is called with 'md5' or 'sha1'. Both are broken for security uses such as "
+        "passwords, signatures or integrity checks.",
+        "Use sha256 or stronger; for passwords use a password hash such as crypto.scrypt, "
+        "bcrypt or argon2.",
+        "TERVON found a weak hash function (MD5 or SHA-1).",
+    ),
+    "js.jwt_none_or_no_verify": _js(
+        Severity.MEDIUM,
+        "CWE-347",
+        "jsonwebtoken's decode is called in a file that calls no verify, or the 'none' "
+        "algorithm is allowed (algorithms or algorithm set to 'none'). decode reads a token "
+        "without checking its signature, and 'none' means no signature at all, so anyone can "
+        "write a token that is accepted.",
+        "Check tokens with jwt.verify and a fixed list of the algorithms you use; never allow "
+        "'none'.",
+        "TERVON found a JSON Web Token read without checking its signature, or the 'none' "
+        "algorithm allowed.",
     ),
 }
