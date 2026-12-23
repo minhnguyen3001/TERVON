@@ -27,26 +27,30 @@ includes:
   `.svelte` files are not parsed), 8 on Java files (Runtime.exec, SQL built from text,
   ObjectInputStream, XML factories without DTDs turned off, MD5/SHA-1, DES/RC4/ECB ciphers,
   trust-all certificate and host name checks, java.util.Random; classes are matched by name,
-  import lines are not read) and 7 on C and C++ files (gets, strcpy/strcat/stpcpy/wcscpy,
+  import lines are not read), 7 on C and C++ files (gets, strcpy/strcat/stpcpy/wcscpy,
   sprintf/vsprintf, scanf/fscanf/sscanf `%s` with no width, system/popen and
   printf/fprintf/syslog formats not written out, tmpnam/tempnam/mktemp; functions are matched
   by name, macros are not expanded; a `.h` file is read as C++ when a `.cpp`, `.cc` or `.hpp`
-  file is in the same folder, else as C)
+  file is in the same folder, else as C) and 6 on Go files (exec.Command with `sh -c` or
+  `bash -c` on text not written out, Query/Exec with SQL built by `+` or fmt.Sprintf on any
+  receiver, InsecureSkipVerify true, MD5/SHA-1, math/rand in a file that imports a `crypto/`
+  package, every unsafe.Pointer; imports are resolved, dot imports are not)
 - demo sessions (protected by a proof-of-work), accounts and API keys, synthetic samples, and a
   dashboard (Overview, Analyze, Samples, About) with a per-request Content-Security-Policy
 - a **Chrome plug-in** (`apps/extension`) that sends one cleaned address, and only on request
   the page's form and link structure, for a check
 
 **No network detection engine and no code security rules for languages other than Python,
-JavaScript, TypeScript, Java, C and C++ exist yet.** The rules are hand-written heuristics:
-they can miss real phishing, secrets or vulnerable code (the code rules match one call as
-written, with Python and JavaScript imports resolved and Java classes and C functions matched
-by name, do not follow values across lines or files, do not expand C macros and miss renamed,
-indirect or unusually written calls) and can flag legitimate pages, placeholder values or code
-that is fine in its context (for example any java.util.Random, even where predictable numbers
-are fine; under test, fixture, example and docs folders, named so anywhere in the path, it is
-listed as INFO only; or every strcpy and sprintf, whatever the sizes, also under `#if 0`). TERVON makes no claims about
-detection accuracy or performance.
+JavaScript, TypeScript, Java, C, C++ and Go exist yet.** The rules are hand-written
+heuristics: they can miss real phishing, secrets or vulnerable code (the code rules match one
+call as written, with Python, JavaScript and Go imports resolved and Java classes and C
+functions matched by name, do not follow values across lines or files, do not expand C macros
+and miss renamed, indirect or unusually written calls) and can flag legitimate pages,
+placeholder values or code that is fine in its context (for example any java.util.Random, even
+where predictable numbers are fine; under test, fixture, example and docs folders, named so
+anywhere in the path, it is listed as INFO only; every strcpy and sprintf, whatever the sizes,
+also under `#if 0`; or every unsafe.Pointer). TERVON makes no claims about detection accuracy
+or performance.
 
 ## Do not upload private material
 

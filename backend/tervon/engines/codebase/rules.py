@@ -54,10 +54,12 @@ RULES: dict[str, Rule] = {
         "examined, so some may be secrets); rule_cap matches (matches of one code rule in one "
         "file past its limit of 20 findings or 1,000 matches looked at, or nested too deep to "
         "check, never examined, so some may be findings); import_cap names (imported names past "
-        "the first 2,000 in braces in one file, not resolved, so calls through them may be "
-        "missed); too_deep files (files with code nested more than 60,000 levels deep; the code "
-        "rules did not check that deeper code, the rest of the file was checked); finding_cap "
-        "findings (found but not listed, past the limit of listed findings).",
+        "the first 2,000 in braces in one JavaScript or TypeScript file, or Go imports past the "
+        "first 2,000 in one file, not resolved, so calls through them, and for math/rand a "
+        "crypto/ import, may be missed); too_deep files (files with code nested more than "
+        "60,000 levels deep; the code rules did not check that deeper code, the rest of the "
+        "file was checked); finding_cap findings (found but not listed, past the limit of "
+        "listed findings).",
         _SUMMARY_FIX,
         "TERVON did not fully check some files or lines, or did not list every finding: some "
         "parts were past a size, time or count limit.",
@@ -557,5 +559,86 @@ RULES |= {
         "another file) before this one opens it.",
         "Use mkstemp, mkdtemp or tmpfile, which create the file or folder and open it in one step.",
         "TERVON found a temporary file name made in a way another program can race.",
+    ),
+}
+
+
+_GO_LIMITS = (
+    " TERVON matches each call or setting as written in the Go syntax tree, with the file's "
+    "import lines resolved (also renamed imports, not dot imports); it does not follow values "
+    "across statements or files or follow indirect calls, and it did not run the code."
+)
+
+
+def _go(severity: Severity, cwe: str, explanation: str, remediation: str, plain: str) -> Rule:
+    return _code(severity, cwe, explanation, remediation, plain, _GO_LIMITS)
+
+
+RULES |= {
+    "go.exec_command_shell": _go(
+        Severity.HIGH,
+        "CWE-78",
+        "exec.Command (or exec.CommandContext) runs sh, bash, /bin/sh or /bin/bash with -c and "
+        "a command that is not written out in full in the call (a string literal, or literals "
+        "joined with +; TERVON does not check what a name holds). The shell reads the whole "
+        "text, so if any part comes from outside, an attacker can change the command or add "
+        "their own.",
+        'Run the program directly, exec.Command("prog", arg1, arg2), without a shell, and '
+        "check every argument against what you expect.",
+        "TERVON found code that runs a shell command that is not written out in full in the call.",
+    ),
+    "go.sql_concat": _go(
+        Severity.HIGH,
+        "CWE-89",
+        "The query argument of a method named Query, QueryRow, Exec (first argument), "
+        "QueryContext, QueryRowContext or ExecContext (second argument) is built by joining "
+        "text with + or with fmt.Sprintf, from a part that is not written out in full. Any "
+        "receiver counts, usually a database/sql DB, Tx or Conn. If any part comes from "
+        "outside, an attacker can change the query.",
+        'Pass the values as arguments with placeholders, for example db.Query("SELECT * FROM '
+        't WHERE id = ?", id) (or $1 for PostgreSQL drivers).',
+        "TERVON found what looks like a database query built by joining text, which can allow "
+        "SQL injection.",
+    ),
+    "go.tls_insecure_skip_verify": _go(
+        Severity.HIGH,
+        "CWE-295",
+        "InsecureSkipVerify is set to true, as a field in a composite literal (in any type, "
+        "usually tls.Config) or in an assignment of one value. That turns off the server "
+        "certificate and host name checks, so anyone on the network path can read or change "
+        "the traffic.",
+        "Remove InsecureSkipVerify. For a private certificate authority, add its certificate "
+        "to the RootCAs pool of the tls.Config.",
+        "TERVON found TLS set up to accept any server certificate.",
+    ),
+    "go.weak_hash": _go(
+        Severity.MEDIUM,
+        "CWE-327",
+        "md5.New, md5.Sum, sha1.New or sha1.Sum (crypto/md5, crypto/sha1) is called. MD5 and "
+        "SHA-1 are broken for security uses such as passwords, signatures or integrity checks.",
+        "Use crypto/sha256 or stronger; for passwords use a password hash such as bcrypt, "
+        "scrypt or argon2 (golang.org/x/crypto).",
+        "TERVON found a weak hash function (MD5 or SHA-1).",
+    ),
+    "go.math_rand_secret": _go(
+        Severity.MEDIUM,
+        "CWE-338",
+        "The file imports math/rand (or math/rand/v2) and also a crypto/ package, so it may "
+        "use predictable numbers for keys, tokens or nonces (TERVON does not check what the "
+        "numbers are used for; it reports the first math/rand import of the file once). "
+        "math/rand numbers can be guessed.",
+        "Use crypto/rand wherever the number must be hard to guess.",
+        "TERVON found a predictable random number generator in a file that also does "
+        "cryptography; it matters if it makes keys, tokens or passwords.",
+    ),
+    "go.unsafe_pointer": _go(
+        Severity.LOW,
+        "CWE-119",
+        "unsafe.Pointer is used (each line is reported; TERVON does not check how). It skips "
+        "Go's type and memory checks, so a wrong conversion or pointer arithmetic can read or "
+        "write the wrong memory.",
+        "Avoid unsafe where a typed alternative exists; where it is needed, follow the rules in "
+        "the unsafe package documentation and keep the code small and reviewed.",
+        "TERVON found unsafe.Pointer, which turns off Go's memory checks for that code.",
     ),
 }

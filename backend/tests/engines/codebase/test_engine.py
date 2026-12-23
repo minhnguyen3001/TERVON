@@ -660,3 +660,127 @@ def test_c_match_heavy_files_in_strict_child() -> None:
     for rule_id in ("c.gets", "c.printf_format_string", "c.system_popen", "c.scanf_unbounded"):
         assert rule_id in stats["findings"], rule_id
     assert "rule_cap" in truncated and "deadline" not in truncated
+
+
+_GO_HEADER = b"""package m
+
+import (
+\t"crypto/md5"
+\t"crypto/sha1"
+\t"crypto/tls"
+\t"database/sql"
+\t"errors"
+\t"fmt"
+\t"os/exec"
+\t"sync/atomic"
+\t"unsafe"
+)
+
+// Safe-shaped code that names every rule's trigger words; math/rand is only named here.
+var _ = md5.Size + sha1.Size
+"""
+_GO_UNIT = b"""
+func handle(db *sql.DB, in string, n int) error {
+\tout, err := exec.Command("ls", "-l", in).Output()
+\tif err != nil {
+\t\treturn errors.New("listing failed")
+\t}
+\t_ = exec.CommandContext(ctx, "sh", "-c", "ls -l")
+\trows, err := db.Query("SELECT a FROM t WHERE b = ?", in)
+\t_, err = db.ExecContext(ctx, "DELETE FROM t WHERE id = $1", n)
+\t_ = db.QueryRow(fmt.Sprintf("SELECT %d", 1))
+\tcfg := &tls.Config{InsecureSkipVerify: false, MinVersion: tls.VersionTLS12}
+\tcfg.InsecureSkipVerify = false
+\tvar p atomic.Pointer[int]
+\t_ = fmt.Sprintf("%d %v %v %d %v", len(out), rows, cfg, unsafe.Sizeof(n), &p)
+\treturn err
+}
+"""
+
+
+def _go_heavy_repository() -> bytes:
+    # 1000 Go files of about 49 KB, each naming every rule's trigger words (so no rule is
+    # skipped by its word filter) in safe-shaped code, plus one md5.Sum call.
+    units = _GO_UNIT * ((49_000 - len(_GO_HEADER)) // len(_GO_UNIT))
+    body = _GO_HEADER + units + b"func w(b []byte) { _ = md5.Sum(b) }\n"
+    files = {f"repo/src/m{i:03d}.go": body for i in range(1000)}
+    assert 45 * MB < sum(len(d) for d in files.values()) <= 50 * MB
+    return _zip(files)
+
+
+def test_go_heavy_unit_is_safe_shaped() -> None:
+    from tervon.engines.codebase.lang_go import RULES as GO_RULES
+    from tervon.engines.codebase.lang_go import scan as scan_go
+    from tervon.engines.codebase.parsers import parse
+
+    source = _GO_HEADER + _GO_UNIT
+    tree = parse("go", source)
+    assert not tree.root_node.has_error
+    assert scan_go(tree, source, Budget(60)) == []
+    assert all(w.encode() in source for rule in GO_RULES for w in rule.words)
+
+
+@linux_only
+def test_go_heavy_repository_in_strict_child() -> None:
+    data = _go_heavy_repository()
+    t0 = time.perf_counter()
+    result = run_isolated(
+        "t_codebase_measured", _item(data), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    seconds = time.perf_counter() - t0
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, Go-heavy repository: "
+        f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
+        f"peak RSS {stats['rss_peak'] / MB:.1f} MB, truncated: {truncated}"
+    )
+    assert seconds < 30 and stats["rss_peak"] < 512 * MB
+    assert "go.weak_hash" in stats["findings"]  # the one vulnerable line of the files read
+    # 1000 hits, 300 listed: finding_cap 700. On a slow or loaded machine the deadline may cut
+    # files (counted), so fewer hits and a smaller cap (or none).
+    if "deadline" not in truncated:
+        assert truncated == "Skipped: finding_cap 700"
+    else:
+        assert re.fullmatch(r"Skipped: deadline \d+(, finding_cap \d+)?", truncated)
+
+
+@linux_only
+def test_go_match_heavy_files_in_strict_child() -> None:
+    # Files of about 1 MB that make many query matches, long argument lists and literal chains,
+    # many imports or deep trees for the Go rules, each holding the rule's trigger word.
+    n = 990_000
+    head = b'package m\nimport ("crypto/md5"; "fmt"; "os/exec"; "unsafe")\nfunc f(c string) {\n'
+    many = b"; ".join(b'"p/x%d"' % i for i in range(n // 12))
+    repo = {
+        "unsafe.go": head + b"unsafe.Pointer(p)\n" * (n // 18) + b"}\n",
+        "tls.go": head + b"cfg.InsecureSkipVerify = true\n" * (n // 30) + b"}\n",
+        "new.go": head + b"errors.New(c)\n" * (n // 14) + b"md5.New()\n}\n",
+        "comments.go": head + b"exec.Command(" + b"/**/ " * (n // 5) + b'"sh", "-c", c)\n}\n',
+        "sprintf.go": head + b'db.Query(fmt.Sprintf("x", ' + b'"a", ' * (n // 5) + b"c))\n}\n",
+        "chain.go": head + b'exec.Command("sh", "-c", ' + b'"a" + ' * (n // 6) + b'"a")\n}\n',
+        "imports.go": b'package m\nimport ("math/rand"; ' + many + b'; "crypto/rand")\n',
+        "deep.go": head + b"x = " + b"(" * 70_000 + b"unsafe.Pointer(b)" + b")" * 70_000 + b"\n}\n",
+    }
+    assert all(len(d) <= MB for d in repo.values())
+    result = run_isolated(
+        "t_codebase_measured", _item(_zip(repo)), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, Go match-heavy files: "
+        f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB, {truncated}"
+    )
+    assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 18
+    for rule_id in (
+        "go.unsafe_pointer",
+        "go.tls_insecure_skip_verify",
+        "go.exec_command_shell",
+        "go.sql_concat",
+    ):
+        assert rule_id in stats["findings"], rule_id
+    assert "go.math_rand_secret" not in stats["findings"]  # crypto/rand is past the cap
+    for reason in ("rule_cap", "import_cap", "too_deep"):
+        assert reason in truncated, reason
+    assert "deadline" not in truncated

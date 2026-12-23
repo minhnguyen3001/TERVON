@@ -30,10 +30,11 @@ _CODE_DID_NOT_CHECK = (
     "Encoded or split secrets",
     "Secrets in version-control history",
     "Files in build, dist, target and other vendored folders",
-    "Code security rules for languages other than Python, JavaScript, TypeScript, Java, C and C++",
+    "Code security rules for languages other than Python, JavaScript, TypeScript, Java, C, C++ "
+    "and Go",
     "Code in .tsx, .vue and .svelte files and in scripts inside HTML files",
     "Values followed across lines, functions or files",
-    "Renamed or indirect calls, star, relative and Java static imports",
+    "Renamed or indirect calls, star, relative, Java static and Go dot imports",
     "C and C++ macros (not expanded) and calls through function pointers",
 )
 SKIPPED = "Parts of this input that were past a size or nesting limit"

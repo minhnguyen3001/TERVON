@@ -26,7 +26,7 @@ describe("About page", () => {
     }
     expect(within(today).queryByText(/network|correlation/i)).toBeNull();
     // Languages with code rules today are not listed as coming.
-    expect(ENGINES_COMING.join(" ")).not.toMatch(/Java|C\+\+|\bC\b/);
+    expect(ENGINES_COMING.join(" ")).not.toMatch(/Java|C\+\+|\bC\b|\bGo\b/);
   });
 
   it("states limits, the private-material warning and the data statement", () => {

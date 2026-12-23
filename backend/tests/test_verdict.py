@@ -109,11 +109,11 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
         "Encoded or split secrets",
         "Secrets in version-control history",
         "Files in build, dist, target and other vendored folders",
-        "Code security rules for languages other than Python, JavaScript, TypeScript, Java, C "
-        "and C++",
+        "Code security rules for languages other than Python, JavaScript, TypeScript, Java, C, "
+        "C++ and Go",
         "Code in .tsx, .vue and .svelte files and in scripts inside HTML files",
         "Values followed across lines, functions or files",
-        "Renamed or indirect calls, star, relative and Java static imports",
+        "Renamed or indirect calls, star, relative, Java static and Go dot imports",
         "C and C++ macros (not expanded) and calls through function pointers",
     )
     assert not any("Phishing" in line or "Threat-feed" in line for line in lines)
