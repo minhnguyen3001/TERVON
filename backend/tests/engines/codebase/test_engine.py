@@ -559,3 +559,104 @@ def test_java_nested_hardened_scopes_in_strict_child() -> None:
     )
     assert "java.insecure_random" in stats["findings"] and "deadline" not in truncated
     assert "java.xxe_default_factory" not in stats["findings"] and stats["seconds"] < 10
+
+
+_C_UNIT = b"""#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <syslog.h>
+/* Safe-shaped calls that name every rule's trigger word: fgets (gets), bounded_strcpy,
+   bounded_strcat, my_stpcpy and my_wcscpy, snprintf (sprintf) and vsnprintf (vsprintf),
+   tmpnam_checked, tempnam_checked and xmktemp are other functions. */
+int handle(const char *in, FILE *f, char *out, size_t n, va_list ap) {
+  char buf[64], word[32];
+  int k = 0;
+  if (fgets(buf, sizeof buf, stdin) == NULL) return -1;
+  bounded_strcpy(out, in, n); bounded_strcat(out, in, n);
+  my_stpcpy(out, in); my_wcscpy(out, in);
+  snprintf(out, n, "%s-%d", in, k);
+  vsnprintf(out, n, "%s", ap);
+  k += scanf("%31s", word) + fscanf(f, "%d %31s", &k, word) + sscanf(in, "%63[^\\n]", buf);
+  k += system("ls -l") + (popen("ls" " -l", "r") != NULL);
+  printf("%s\\n", out); fprintf(f, "%d\\n", k); syslog(LOG_INFO, "%s", out);
+  tmpnam_checked(out); tempnam_checked(out); xmktemp(out);
+  return k;
+}
+"""
+
+
+def _c_heavy_repository() -> bytes:
+    # 1000 C and C++ files of about 49 KB, each naming every rule's trigger words (so no rule
+    # is skipped by its word filter) in safe-shaped calls, plus one gets call.
+    body = _C_UNIT * (49_000 // len(_C_UNIT)) + b"void w(char *b) { gets(b); }\n"
+    files = {f"repo/src/m{i:03d}.{('c', 'cpp')[i % 2]}": body for i in range(1000)}
+    assert 45 * MB < sum(len(d) for d in files.values()) <= 50 * MB
+    return _zip(files)
+
+
+def test_c_heavy_unit_is_safe_shaped() -> None:
+    from tervon.engines.codebase.lang_c import RULES as C_RULES
+    from tervon.engines.codebase.lang_c import scan as scan_c
+    from tervon.engines.codebase.parsers import parse
+
+    for language in ("c", "cpp"):
+        tree = parse(language, _C_UNIT)
+        assert not tree.root_node.has_error
+        assert scan_c(language, tree, _C_UNIT, Budget(60)) == []
+    assert all(w.encode() in _C_UNIT for rule in C_RULES for w in rule.words)
+
+
+@linux_only
+def test_c_heavy_repository_in_strict_child() -> None:
+    data = _c_heavy_repository()
+    t0 = time.perf_counter()
+    result = run_isolated(
+        "t_codebase_measured", _item(data), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    seconds = time.perf_counter() - t0
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, C/C++-heavy repository: "
+        f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
+        f"peak RSS {stats['rss_peak'] / MB:.1f} MB, truncated: {truncated}"
+    )
+    assert seconds < 30 and stats["rss_peak"] < 512 * MB
+    assert "c.gets" in stats["findings"]  # the one vulnerable line of the files read
+    # 1000 hits, 300 listed: finding_cap 700. On a slow or loaded machine the deadline may cut
+    # files (counted), so fewer hits and a smaller cap (or none).
+    if "deadline" not in truncated:
+        assert truncated == "Skipped: finding_cap 700"
+    else:
+        assert re.fullmatch(r"Skipped: deadline \d+(, finding_cap \d+)?", truncated)
+
+
+@linux_only
+def test_c_match_heavy_files_in_strict_child() -> None:
+    # Files of about 1 MB that make many query matches, long argument lists or deep trees for
+    # the C and C++ rules, each holding the rule's trigger word.
+    n = 990_000
+    fn = b"void m(char *c, FILE *f, char *b) {\n"
+    repo = {}
+    for ext in ("c", "cpp"):
+        repo |= {
+            f"gets.{ext}": fn + b"gets(b);\n" * (n // 9) + b"}\n",
+            f"comments.{ext}": fn + b"fprintf(f, " + b"/**/ " * (n // 5) + b"c);\n}\n",
+            f"args.{ext}": fn + b"system(c, " + b"a, " * (n // 3) + b"a);\n}\n",
+            f"format.{ext}": fn + b'sscanf(c, "' + b"%d " * (n // 3) + b'%s", b);\n}\n',
+            f"literal.{ext}": fn + b"printf(" + b'"a" ' * (n // 4) + b");\n}\n",
+            f"deep.{ext}": fn + b"x = " + b"(" * 70_000 + b"gets(b)" + b")" * 70_000 + b";\n}\n",
+        }
+    result = run_isolated(
+        "t_codebase_measured", _item(_zip(repo)), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, C/C++ match-heavy files: "
+        f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB, {truncated}"
+    )
+    assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 18
+    for rule_id in ("c.gets", "c.printf_format_string", "c.system_popen", "c.scanf_unbounded"):
+        assert rule_id in stats["findings"], rule_id
+    assert "rule_cap" in truncated and "deadline" not in truncated

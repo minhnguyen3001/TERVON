@@ -2,6 +2,7 @@
 the file is read."""
 
 import unicodedata
+from collections.abc import Iterable
 from enum import StrEnum
 from pathlib import PurePosixPath
 
@@ -49,6 +50,7 @@ _SOURCE = {
     ".hxx": FileKind.CPP,
     ".go": FileKind.GO,
 }  # .tsx is not wired in (needs the TSX grammar): it stays "other"
+_CPP_SIBLINGS = {".cpp", ".cc", ".hpp"}  # a .h file in the same folder as one is read as C++
 _MANIFESTS = {"requirements.txt", "package.json", "go.mod", "pom.xml"}
 _VENDOR_DIRS = {
     "node_modules",
@@ -69,9 +71,20 @@ _BINARY = set(
 )
 
 
-def classify(path: str, size: int) -> FileKind:
-    """`path` is the in-zip path (either separator); an empty file has nothing to analyse."""
-    p = PurePosixPath(path.replace("\\", "/").lower())
+def _posix(path: str) -> PurePosixPath:
+    return PurePosixPath(path.replace("\\", "/").lower())
+
+
+def cpp_folders(paths: Iterable[str]) -> frozenset[PurePosixPath]:
+    """Folders holding a .cpp, .cc or .hpp file (any name): `classify` reads a .h file there
+    as C++, elsewhere as C."""
+    return frozenset(p.parent for p in map(_posix, paths) if p.suffix in _CPP_SIBLINGS)
+
+
+def classify(path: str, size: int, cpp: frozenset[PurePosixPath] = frozenset()) -> FileKind:
+    """`path` is the in-zip path (either separator); an empty file has nothing to analyse.
+    `cpp` is the archive's `cpp_folders`."""
+    p = _posix(path)
     if _VENDOR_DIRS.intersection(p.parts[:-1]):
         return FileKind.VENDOR
     if p.name.endswith(".min.js"):
@@ -82,6 +95,8 @@ def classify(path: str, size: int) -> FileKind:
         return FileKind.OTHER
     if p.name in _MANIFESTS:
         return FileKind.MANIFEST
+    if p.suffix == ".h" and p.parent in cpp:
+        return FileKind.CPP
     return _SOURCE.get(p.suffix, FileKind.OTHER)
 
 

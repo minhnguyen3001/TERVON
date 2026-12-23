@@ -25,6 +25,8 @@ describe("About page", () => {
       expect(engines(name === "phishing" || name === "codebase" ? `${name}/__init__.py` : `${name}.py`)).toContain(`name = "${name}"`);
     }
     expect(within(today).queryByText(/network|correlation/i)).toBeNull();
+    // Languages with code rules today are not listed as coming.
+    expect(ENGINES_COMING.join(" ")).not.toMatch(/Java|C\+\+|\bC\b/);
   });
 
   it("states limits, the private-material warning and the data statement", () => {

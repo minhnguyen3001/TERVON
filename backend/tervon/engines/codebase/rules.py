@@ -466,3 +466,96 @@ RULES["java.insecure_random.test_path"] = RULES["java.insecure_random"]._replace
     + " It is in a test, fixture, example or docs folder, where predictable numbers are "
     "usually test data.",
 )
+
+
+_C_LIMITS = (
+    " TERVON matches each call as written in the C or C++ syntax tree, by function name (also "
+    "std:: and :: in C++; a function of your own with the same name counts); it does not "
+    "expand macros, follow values across statements or files, or follow calls through "
+    "pointers, and it did not run the code."
+)
+_WRITTEN = (
+    "written out in the call (a string literal, literals joined side by side, also with a "
+    "macro between them, or NULL)"
+)
+
+
+def _c(severity: Severity, cwe: str, explanation: str, remediation: str, plain: str) -> Rule:
+    return _code(severity, cwe, explanation, remediation, plain, _C_LIMITS)
+
+
+RULES |= {
+    "c.gets": _c(
+        Severity.CRITICAL,
+        "CWE-242",
+        "gets is called. It reads a line of any length into a fixed buffer and cannot be told "
+        "the buffer's size, so a long line overwrites the memory after it. It was removed from "
+        "the C language in C11.",
+        "Use fgets(buf, sizeof buf, stdin) or getline, and handle a line that is too long.",
+        "TERVON found gets, which can always be made to overflow its buffer.",
+    ),
+    "c.strcpy_strcat": _c(
+        Severity.HIGH,
+        "CWE-120",
+        "strcpy, strcat, stpcpy or wcscpy is called (every call is reported: TERVON does not "
+        "check the sizes). These copy until the end of the source text and do not know the "
+        "size of the destination, so a longer source overflows it.",
+        "Use a copy that is given the destination size, such as snprintf, strlcpy or strlcat "
+        "where available, or check the length first; in C++ use std::string.",
+        "TERVON found a string copy that does not know the size of its destination.",
+    ),
+    "c.sprintf": _c(
+        Severity.HIGH,
+        "CWE-120",
+        "sprintf or vsprintf is called (every call is reported: TERVON does not check the "
+        "sizes). These write the whole formatted text whatever the size of the buffer, so a "
+        "long value overflows it.",
+        "Use snprintf or vsnprintf with the buffer size, and check the returned length; in C++ "
+        "use std::string or std::format.",
+        "TERVON found formatted text written into a buffer without its size.",
+    ),
+    "c.scanf_unbounded": _c(
+        Severity.HIGH,
+        "CWE-120",
+        "scanf, fscanf or sscanf is called with a format "
+        + _WRITTEN
+        + " that holds %s or %[...] with no width (and no * or m). That reads a word of any "
+        "length into a fixed buffer, so a long input overflows it. A format held in a "
+        "variable, written with escapes such as \\x73 or, in C++, joined with a macro is not "
+        "checked.",
+        'Give every %s and %[ a width one less than the buffer size, for example "%31s" for '
+        "char buf[32], or read the line with fgets and parse it.",
+        "TERVON found input read into a buffer with no length limit.",
+    ),
+    "c.system_popen": _c(
+        Severity.HIGH,
+        "CWE-78",
+        "system or popen runs a command that is not "
+        + _WRITTEN
+        + " (TERVON does not check what a name holds). The command is run by a shell, so if "
+        "any part comes from outside, an attacker can change it or add their own.",
+        "Run the program directly with posix_spawn or fork and execv and a fixed list of "
+        "arguments, without a shell, and check every argument against what you expect.",
+        "TERVON found code that runs a shell command that is not written out in full in the call.",
+    ),
+    "c.printf_format_string": _c(
+        Severity.HIGH,
+        "CWE-134",
+        "The format of printf (first argument), fprintf or syslog (second argument) is not "
+        + _WRITTEN
+        + "; a translated format such as gettext(...) counts as not written out. If the text "
+        "can come from outside, %n and other conversions in it can read or write memory.",
+        'Pass the text as an argument to a fixed format, for example printf("%s", text).',
+        "TERVON found a print call whose format may come from outside, which can let an "
+        "attacker read or change memory.",
+    ),
+    "c.tmpnam_mktemp": _c(
+        Severity.LOW,
+        "CWE-377",
+        "tmpnam, tempnam or mktemp is called. They return a file name that is not yet "
+        "created, so another program can create that file first (for example a link to "
+        "another file) before this one opens it.",
+        "Use mkstemp, mkdtemp or tmpfile, which create the file or folder and open it in one step.",
+        "TERVON found a temporary file name made in a way another program can race.",
+    ),
+}

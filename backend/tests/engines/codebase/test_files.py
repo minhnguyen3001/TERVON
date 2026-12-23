@@ -3,7 +3,7 @@ import pytest
 from tervon.core.config import Settings
 from tervon.engines.codebase import MAX_ARCHIVE_BYTES, MAX_ARCHIVE_FILES
 from tervon.engines.codebase.budget import Budget, SkipReason
-from tervon.engines.codebase.files import FileKind, classify
+from tervon.engines.codebase.files import FileKind, classify, cpp_folders
 
 
 @pytest.mark.parametrize(
@@ -46,6 +46,16 @@ from tervon.engines.codebase.files import FileKind, classify
 )
 def test_classify_by_extension_and_directory(path: str, kind: FileKind) -> None:
     assert classify(path, 0 if "empty" in path else 10) is kind
+
+
+def test_header_is_cpp_only_in_a_folder_with_a_cpp_cc_or_hpp_file() -> None:
+    paths = ["a/x.cpp", "B\\Y.CC", "c/z.hpp", "d/w.cxx", "e/v.c", "a/sub/u.c"]
+    cpp = cpp_folders(paths)
+    for header in ("a/any.h", "b/x.H", "c/z.h"):
+        assert classify(header, 10, cpp) is FileKind.CPP, header
+    for header in ("d/w.h", "e/v.h", "a/sub/u.h", "x.h"):
+        assert classify(header, 10, cpp) is FileKind.C, header
+    assert classify("a/x.c", 10, cpp) is FileKind.C  # only .h files follow their folder
 
 
 def test_source_kinds_name_their_parser_language() -> None:
