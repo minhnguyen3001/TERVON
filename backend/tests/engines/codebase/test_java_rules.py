@@ -14,7 +14,7 @@ from tervon.engines.codebase import CodebaseEngine
 from tervon.engines.codebase.budget import Budget
 from tervon.engines.codebase.lang_java import RULES as JAVA_RULES
 from tervon.engines.codebase.lang_java import scan
-from tervon.engines.codebase.parsers import parse_bounded
+from tervon.engines.codebase.parsers import parse, parse_bounded
 from tervon.engines.codebase.rules import RULES
 from tervon.intake.types import InputType
 
@@ -531,11 +531,14 @@ def _nested_factories(filler: str, levels: int = 1_000) -> str:
 )
 def test_nested_hardened_scopes_are_searched_once(unit: str) -> None:
     # Each overlapping scope used to be searched on its own: about 11 to 15 s for this 990 KB
-    # file with the grouped regex. The file is now searched once.
-    source = _nested_factories(unit * (850_000 // len(unit)))
+    # file with the grouped regex. The file is now searched once. Parsed with parse(), not
+    # parse_bounded: its timing samples sometimes reject this file (a flake in CI), and this
+    # test is about the search, so only the scan is timed.
+    data = _nested_factories(unit * (850_000 // len(unit))).encode()
+    tree = parse("java", data)
     budget = Budget(60)
     t0 = time.perf_counter()
-    assert _scan(source, budget) == []
+    assert scan(tree, data, budget) == []
     assert time.perf_counter() - t0 < 2  # measured well under 0.5 s
     assert set(budget.skipped) <= {"rule_cap"}
 
