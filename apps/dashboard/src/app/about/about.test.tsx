@@ -54,6 +54,8 @@ describe("About page", () => {
     expect(text).toContain("It does not use a model");
     expect(text).toContain("the TERVON browser plug-in can send an address or page structure");
     expect(text).toContain("load it unpacked; it is not in the Chrome Web Store");
+    expect(text).toContain("The TERVON VS Code extension can send the open folder, only when you run its command and confirm the file list");
+    expect(text).toContain("it is not in the VS Code Marketplace");
     expect(text).not.toContain("not available yet");
   });
 

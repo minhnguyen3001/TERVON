@@ -1,0 +1,50 @@
+{
+  "name": "tervon-vscode",
+  "displayName": "TERVON",
+  "description": "Sends the open workspace to your TERVON server for a codebase check, only when you run the command, and shows the findings in the Problems panel.",
+  "version": "0.1.0",
+  "publisher": "tervon",
+  "private": true,
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "engines": {
+    "node": ">=26.14.0",
+    "vscode": "^1.146.0"
+  },
+  "activationEvents": [
+    "onCommand:tervon.checkWorkspace"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "tervon.checkWorkspace",
+        "title": "TERVON: Check workspace"
+      }
+    ],
+    "configuration": {
+      "title": "TERVON",
+      "properties": {
+        "tervon.serverUrl": {
+          "type": "string",
+          "default": "http://localhost:3000",
+          "markdownDescription": "The TERVON server (a bare `http` or `https` origin). The workspace is sent only here, only when you run **TERVON: Check workspace** and confirm."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/vscode": "1.146.0",
+    "esbuild": "0.28.2",
+    "eslint": "9.39.5",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  }
+}

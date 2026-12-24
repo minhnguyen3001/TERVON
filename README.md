@@ -49,6 +49,11 @@ includes:
   dashboard (Overview, Analyze, Samples, About) with a per-request Content-Security-Policy
 - a **Chrome plug-in** (`apps/extension`) that sends one cleaned address, and only on request
   the page's form and link structure, for a check
+- a **VS Code extension** (`apps/vscode`) that, only when you run "TERVON: Check workspace" and
+  confirm the exact file list, sends the open folder (as a zip, honouring `.gitignore`; no `.git`,
+  `node_modules`, binaries or files over 1 MB; at most 8 MB) to the TERVON server in its
+  `tervon.serverUrl` setting and shows the findings in the Problems panel. Run it in an Extension
+  Development Host (see apps/vscode/README.md); it is not in the VS Code Marketplace
 
 **No network detection engine and no code security rules for languages other than Python,
 JavaScript, TypeScript, Java, C, C++ and Go exist yet.** The rules are hand-written
@@ -117,6 +122,8 @@ uv run --project backend --frozen pytest scripts/test_check_release_age.py scrip
 uv run --project backend python scripts/eval_codebase.py
 # End-to-end, against the running Docker stack
 python3 scripts/smoke_test.py
+# VS Code extension (unit tests use a stub of the vscode module; needs python3)
+cd apps/vscode && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 # Chrome plug-in in a real Chromium, against the running stack (see apps/extension/README.md)
 cd apps/extension/e2e && npm ci && npx playwright install chromium && npm run e2e
 ```
