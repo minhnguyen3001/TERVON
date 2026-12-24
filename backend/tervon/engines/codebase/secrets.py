@@ -9,6 +9,12 @@ are scanned up to MAX_LINE only and counted as `long_line`. The regex scan of a 
 complete; what is bounded is the Python work on its matches: per pattern per file, at most
 MAX_HITS kept hits and MAX_EXAMINED matches examined. Matches never examined once either bound
 is reached are counted as `secret_cap`.
+
+Measured on the synthetic corpus (scripts/eval_codebase.py): a private-key header line alone counts,
+also in code that only checks whether a text starts with that header; the generic
+rule flags any non-placeholder value of 12 or more characters with enough entropy under a
+secret-like name, also one that is not a secret (`PASSWORD_RESET_URL = "/account/password/..."`),
+and misses an assignment with a type annotation (`password: str = "..."`).
 """
 
 import bisect

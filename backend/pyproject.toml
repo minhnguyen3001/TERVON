@@ -44,6 +44,8 @@ exclude-newer = "2026-12-01T00:00:00Z"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Hand-written SYNTHETIC snippets for scripts/eval_codebase.py, deliberately vulnerable code.
+extend-exclude = ["tests/engines/codebase/corpus"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

@@ -60,7 +60,8 @@ placeholder values or code that is fine in its context (for example any java.uti
 where predictable numbers are fine; under test, fixture, example and docs folders, named so
 anywhere in the path, it is listed as INFO only; every strcpy and sprintf, whatever the sizes,
 also under `#if 0`; or every unsafe.Pointer). TERVON makes no claims about detection accuracy
-or performance.
+or performance on real code; the only measured numbers are those of the synthetic evaluation
+below.
 
 ## Do not upload private material
 
@@ -110,7 +111,10 @@ cd backend && uv sync --frozen && uv run ruff check . && uv run mypy tervon && u
 # Dashboard (Node version in .nvmrc)
 cd apps/dashboard && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 # Script tests
-uv run --project backend --frozen pytest scripts/test_check_release_age.py scripts/test_smoke_pow.py
+uv run --project backend --frozen pytest scripts/test_check_release_age.py scripts/test_smoke_pow.py \
+  scripts/test_eval_codebase.py
+# Synthetic evaluation of the codebase rules (offline)
+uv run --project backend python scripts/eval_codebase.py
 # End-to-end, against the running Docker stack
 python3 scripts/smoke_test.py
 # Chrome plug-in in a real Chromium, against the running stack (see apps/extension/README.md)
@@ -122,6 +126,33 @@ succeeded with at least one finding and that no uploaded payload is left in the 
 also checks that only the dashboard port is published and that cross-site and oversized
 requests are refused. It uses `docker compose exec` and `docker compose ps`; the environment
 variables listed at the top of the script override those commands.
+
+### Synthetic evaluation of the codebase rules
+
+`scripts/eval_codebase.py` runs the codebase engine on a **synthetic** corpus
+(`backend/tests/engines/codebase/corpus/`): 301 short snippets written by hand for this
+evaluation, not taken from any real project, at least 3 vulnerable and 3 clean (near-miss)
+snippets for each of the 48 security and secret rules, and the same snippets under a `tests/`
+folder for the 9 lowered `.test_path` twins. The snippets were written together with
+the rules, so these numbers say how the rules behave on the shapes they were written for, not
+how often they find real vulnerabilities. Measured on 2026-12-24:
+
+- vulnerable snippets: 185, detected 171, missed 14. Every miss is one of 13 extra snippets
+  written in shapes the rules do not follow: 12 listed as limits in the rule notes (a query or
+  command built on an earlier line, `hashlib.new`, `session.verify = False`,
+  `app.debug = True`, `spawn` with `shell: true`, `insertAdjacentHTML`, a StringBuilder query,
+  ProcessBuilder with `sh -c`, `DigestUtils`, `crypto.MD5`; `app.debug = True` was added to
+  the notes now) and a type-annotated assignment, `password: str = "..."`, which the generic
+  secret rule misses (counted twice: the rule and its `.test_path` twin)
+- clean snippets: 171, false hits 10 (sanitised HTML given to innerHTML and
+  dangerouslySetInnerHTML, a filtered ObjectInputStream, a SQL table name from a constant, MD5
+  for an ETag, Math.random in a function named like a token, a code check for a private-key
+  header and a URL path under a password-like name; the last two counted twice, twin included)
+- 61.1 false positives per 1,000 functions on the clean corpus (8 findings in 131 functions,
+  counted with tree-sitter)
+- a 1000-file, 49.8 MB synthetic repository built from the corpus: 9.34 s, 9.41 s and 9.43 s
+  wall (three runs), peak memory 94.4 to 94.5 MB, in the strict child (512 MB, 30 s), Linux
+  arm64 in Docker on a Mac (x86 not measured)
 
 ### Development on macOS
 

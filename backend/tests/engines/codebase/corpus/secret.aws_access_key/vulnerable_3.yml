@@ -1,0 +1,4 @@
+# SYNTHETIC evaluation snippet for TERVON: invented code, not from any real project.
+storage:
+  access_key: @AWSKEY@SYNTHETICTEST003
+  bucket: reports

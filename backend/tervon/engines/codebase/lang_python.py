@@ -6,7 +6,8 @@ with the file's imports resolved: `import x.y as z`, `from x import name` and
 name is not looked for), `from x import *`, relative imports (`from .m import n`), indirect
 calls (`f = os.system; f(x)`, getattr), names rebound after import, a query or command built on
 an earlier line, `shell=True` given before the command, `hashlib.new("md5")`, `verify = False`
-set on a session.
+set on a session, debug mode turned on outside a run(...) call (`app.debug = True`) (the
+synthetic evaluation, scripts/eval_codebase.py, measures some of these shapes as misses).
 """
 
 from collections.abc import Callable

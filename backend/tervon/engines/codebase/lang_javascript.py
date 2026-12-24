@@ -12,6 +12,10 @@ require('child_process').exec`), TypeScript `import cp = require(...)`, indirect
 after import, a query or command built on an earlier line or wrapped in parentheses, `spawn`
 with `shell: true`, `insertAdjacentHTML`, a quoted `'dangerouslySetInnerHTML'` key, Math.random
 in a helper whose result is named like a token by its caller.
+Known false positives (measured on the synthetic corpus, scripts/eval_codebase.py): innerHTML
+and dangerouslySetInnerHTML given cleaned HTML (`DOMPurify.sanitize(html)`), Math.random in a
+function named like a token for another use (`tokenRefreshDelay` jitter), createHash('md5')
+for a non-security use such as an ETag.
 """
 
 import re

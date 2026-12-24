@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.0
-      - run: uv run --project backend --frozen pytest scripts/test_check_release_age.py scripts/test_smoke_pow.py
+      - run: uv run --project backend --frozen pytest scripts/test_check_release_age.py scripts/test_smoke_pow.py scripts/test_eval_codebase.py
 
   backend:
     runs-on: ubuntu-latest
