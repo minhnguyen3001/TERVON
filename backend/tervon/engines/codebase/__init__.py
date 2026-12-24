@@ -15,8 +15,10 @@ display_path. Other finding text here is fixed and carries counts and fixed kind
 never names or content from the input.
 """
 
+import json
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from functools import partial
 
 from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severity
@@ -29,6 +31,7 @@ from tervon.engines.codebase.lang_javascript import scan as scan_javascript
 from tervon.engines.codebase.lang_python import scan as scan_python
 from tervon.engines.codebase.manifests import (
     MAX_MANIFEST_BYTES,
+    MAX_PACKAGE_REPLY_BYTES,
     MAX_PACKAGES,
     ManifestError,
     indicator_value,
@@ -91,7 +94,7 @@ class CodebaseEngine:
         counts: Counter[FileKind] = Counter()
         hits: list[FindingData] = []
         analysed = 0
-        packages: dict[str, str] = {}  # indicator value to ecosystem, first seen first
+        packages = _Packages()
         manifests_read = 0
         cpp = cpp_folders(files)
         for path in sorted(files):
@@ -129,16 +132,25 @@ class CodebaseEngine:
                         found = [_test_twin(h) for h in found]
                     hits.extend(_finding(path, h) for h in found)
                 del tree  # one tree at a time
-        findings = report(hits, budget, counts, analysed, _dependencies(manifests_read, packages))
+        deps = _dependencies(manifests_read, packages.listed)
+        findings = report(hits, budget, counts, analysed, deps)
         return EngineResult(
             findings=tuple(findings),
-            indicators=tuple(Indicator(IndicatorKind.PACKAGE, v) for v in packages),
+            indicators=tuple(Indicator(IndicatorKind.PACKAGE, v) for v in packages.listed),
         )
 
 
-def _read_manifest(path: str, data: bytes, packages: dict[str, str], budget: Budget) -> int:
-    """Adds the manifest's new packages to `packages` (entries past MAX_PACKAGES counted as
-    package_cap); returns 1 when the manifest was read, 0 when it was skipped (counted)."""
+@dataclass
+class _Packages:
+    listed: dict[str, str] = field(default_factory=dict)  # indicator value to ecosystem, in order
+    reply_bytes: int = 0  # the listed values' size in the child's JSON reply
+
+
+def _read_manifest(path: str, data: bytes, packages: _Packages, budget: Budget) -> int:
+    """Adds the manifest's new packages to `packages.listed`. Entries past
+    MAX_PACKAGES are counted as package_cap; a new package that would take the values past
+    MAX_PACKAGE_REPLY_BYTES is counted as package_bytes and not listed. Returns 1 when the
+    manifest was read, 0 when it was skipped (counted)."""
     if len(data) > MAX_MANIFEST_BYTES:
         budget.skip(SkipReason.MANIFEST_TOO_LARGE)
         return 0
@@ -149,12 +161,17 @@ def _read_manifest(path: str, data: bytes, packages: dict[str, str], budget: Bud
         return 0
     for package in found:
         value = indicator_value(package)
-        if value in packages:
+        if value in packages.listed:
             continue
-        if len(packages) < MAX_PACKAGES:
-            packages[value] = package.ecosystem
-        else:
+        if len(packages.listed) >= MAX_PACKAGES:
             budget.skip(SkipReason.PACKAGE_CAP)  # every entry: remembering them would be unbounded
+            continue
+        size = len(json.dumps(value)) + 16  # as the reply writes it, with ["package", ...],
+        if packages.reply_bytes + size > MAX_PACKAGE_REPLY_BYTES:
+            budget.skip(SkipReason.PACKAGE_BYTES)  # a shorter one later may still fit
+            continue
+        packages.listed[value] = package.ecosystem
+        packages.reply_bytes += size
     return 1
 
 

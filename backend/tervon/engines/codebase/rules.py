@@ -75,7 +75,9 @@ RULES: dict[str, Rule] = {
         "packages not read); manifest_error files (dependency manifests that could not be read, "
         "or XML manifests that declare a DTD or entities, which TERVON refuses to parse; their "
         "packages not read); package_cap packages (package entries past the first 5,000 "
-        "different packages in the repository, not listed); finding_cap findings (found but not "
+        "different packages in the repository, not listed); package_bytes packages (packages "
+        "not listed because the listed names and versions reached 4 MB as TERVON sends them, "
+        "which long or non-Latin names can reach first); finding_cap findings (found but not "
         "listed, past the limit of listed findings).",
         _SUMMARY_FIX,
         "TERVON did not fully check some files or lines, or did not list every finding: some "

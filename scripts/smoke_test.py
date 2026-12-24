@@ -267,8 +267,12 @@ def analyze_samples(s: Smoke) -> str:
         elif a["input_type"] in ("email", "url"):
             check("phishing" in engines, f"no phishing finding for sample {sample['id']}")
         elif a["input_type"] == "repository":  # the codebase engine must really run too
-            secrets = {f["rule_id"] for f in a["findings"] if f["engine"] == "codebase"}
-            check("secret.aws_access_key" in secrets, f"no secret finding for {sample['id']}")
+            rules = {f["rule_id"] for f in a["findings"] if f["engine"] == "codebase"}
+            check("secret.aws_access_key" in rules, f"no secret finding for {sample['id']}")
+            # Its requirements.txt is inventoried: the summary and one package indicator.
+            check("code.dependencies" in rules, f"no dependency summary for {sample['id']}")
+            kinds = {i["kind"] for i in a["indicators"]}
+            check("package" in kinds, f"no package indicator for {sample['id']}")
         findings += len(a["findings"])
     took = time.monotonic() - started
     return (

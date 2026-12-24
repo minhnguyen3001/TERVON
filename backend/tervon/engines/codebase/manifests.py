@@ -26,6 +26,9 @@ from typing import Any, NamedTuple
 
 MAX_MANIFEST_BYTES = 1_000_000
 MAX_PACKAGES = 5000  # different packages per repository
+# The values' size as the child's JSON reply writes them (ensure_ascii: a non-ASCII character
+# costs 6 or 12 bytes), well under isolation.MAX_REPLY_BYTES (16 MiB) with the findings.
+MAX_PACKAGE_REPLY_BYTES = 4_000_000
 _MAX_VALUE = 2048
 
 # One pinned requirement per line: name, optional [extras], ==, a version that ends the token.

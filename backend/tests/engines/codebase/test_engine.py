@@ -15,6 +15,7 @@ from tervon.engines.base import AnalysisInput, FindingData, Severity
 from tervon.engines.codebase import CodebaseEngine, RepositoryUnreadable, report
 from tervon.engines.codebase.budget import Budget
 from tervon.engines.codebase.files import FileKind
+from tervon.engines.codebase.manifests import MAX_PACKAGE_REPLY_BYTES
 from tervon.intake.indicators import Indicator, IndicatorKind
 from tervon.intake.types import InputType
 from tervon.workers.isolation import EngineCrashed, run_isolated
@@ -160,6 +161,34 @@ def test_unreadable_and_oversize_manifests_are_counted() -> None:
     )
     assert rules["code.dependencies"].evidence == "Manifests read 1; packages listed: Go 1"
     assert result.indicators == (Indicator(IndicatorKind.PACKAGE, "Go:x.invalid/ok@v1.0.0"),)
+
+
+def test_long_non_ascii_package_names_fit_the_child_reply() -> None:
+    # The child's reply is JSON with ensure_ascii, so each CJK character costs 6 bytes: 1,500
+    # names of 2,000 characters (12 KB each) would be an 18 MB reply, past the 16 MB the parent
+    # reads, and the whole analysis would fail. The engine stops listing at the payload limit.
+    name = "\u4e2d" * 1990
+    repo = {
+        f"m{f}/package.json": json.dumps(
+            {"dependencies": {f"{name}{f}-{i:03d}": "1" for i in range(150)}},
+            indent=0,
+            ensure_ascii=False,
+        ).encode()
+        for f in range(10)
+    }
+    repo["keys.py"] = b'key = "AK' + b'IASYNTHETICTEST000"\n'
+    assert all(len(d) <= MB for d in repo.values())
+    result = run_isolated("codebase", _item(_zip(repo)), 30, 512 * MB, MODE)
+    rules = _by_rule(result.findings)
+    assert "secret.aws_access_key" in rules  # the rest of the analysis survives
+    listed = len(result.indicators)
+    assert 0 < listed < 1500
+    assert rules["code.truncated"].evidence == f"Skipped: package_bytes {1500 - listed}"
+    assert (
+        rules["code.dependencies"].evidence == f"Manifests read 10; packages listed: npm {listed}"
+    )
+    reply = sum(len(json.dumps(i.value)) for i in result.indicators)
+    assert reply <= MAX_PACKAGE_REPLY_BYTES
 
 
 def test_manifests_without_packages_still_say_so() -> None:

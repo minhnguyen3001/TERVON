@@ -15,6 +15,7 @@ class SkipReason(StrEnum):
     MANIFEST_ERROR = "manifest_error"
     MANIFEST_TOO_LARGE = "manifest_too_large"
     MINIFIED = "minified"
+    PACKAGE_BYTES = "package_bytes"
     PACKAGE_CAP = "package_cap"
     PARSE_ERROR = "parse_error"
     PARSE_LIMIT = "parse_limit"
