@@ -111,6 +111,17 @@ class Garbage(_Base):
         os._exit(0)
 
 
+class BadMembers(_Base):
+    """Replies with a member count that is not a small non-negative integer."""
+
+    name = "t_bad_members"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        sys.stdout.write(f'{{"findings": [], "indicators": [], "members": {item.data.decode()}}}')
+        sys.stdout.flush()
+        os._exit(0)
+
+
 class Env(_Base):
     """Reports its environment variable names and whether the DB layer got loaded."""
 
@@ -253,6 +264,7 @@ for _engine in (
     Raises(),
     Noisy(),
     Garbage(),
+    BadMembers(),
     Env(),
     Net(),
 ):

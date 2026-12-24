@@ -40,7 +40,11 @@ includes:
   when written out) as `package` indicators (`ecosystem:name@version`, at most 5,000 and 4 MB
   of names per repository, manifests up to 1 MB; XML with a DTD is refused). This is an
   inventory only:
-  the packages are not checked for known vulnerabilities
+  the packages are not checked for known vulnerabilities. If a file makes the isolated
+  codebase child crash (for example by using more memory than it has), the worker retries on
+  halves of the file list, finds up to 8 such files and runs once more without them; they are
+  not checked and are counted as `engine_crash` (at most 16 extra runs and twice the analysis
+  timeout; past that the analysis fails as before)
 - demo sessions (protected by a proof-of-work), accounts and API keys, synthetic samples, and a
   dashboard (Overview, Analyze, Samples, About) with a per-request Content-Security-Policy
 - a **Chrome plug-in** (`apps/extension`) that sends one cleaned address, and only on request

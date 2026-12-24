@@ -53,7 +53,8 @@ def run_worker(
                 if last_purge is None or now - last_purge >= purge_every_seconds:
                     last_purge = now
                     purge_expired(session, datetime.now(UTC))
-                    # Past any live job's bound: each engine stops at the analysis timeout.
+                    # Past any live job's bound: each engine child stops at the analysis
+                    # timeout, and an event comes before each child (crash search too).
                     reap_stuck(session, 2 * get_settings().analysis_timeout_seconds + 60)
                 busy = run_once(session, runner)
             except Exception as exc:  # one bad job or a DB blip must not stop the worker

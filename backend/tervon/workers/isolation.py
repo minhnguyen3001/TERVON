@@ -1,9 +1,12 @@
 """Run one engine on one input in a locked-down child process.
 
 The parent sends a one-line JSON header (engine name, input metadata, indicators) followed by the
-raw input bytes over the child's stdin; untrusted bytes never go into argv, env or a file. The
-child replies with one JSON document on stdout, which the parent reads up to MAX_REPLY_BYTES and
-rebuilds through the validating FindingData/EngineResult constructors. No pickle either way.
+raw input bytes over the child's stdin; untrusted bytes never go into argv, env or a file. For
+the codebase crash search the header also carries a MemberSelection as plain integers, which
+the child validates (a bad one is ignored). The child replies with one JSON document on
+stdout, which the parent reads up to MAX_REPLY_BYTES and rebuilds through the validating
+FindingData/EngineResult constructors (with a selection, also the member count). No pickle
+either way.
 
 The child gets: an empty environment (no TERVON_* secrets), rlimits (address space, CPU seconds,
 no core dumps, no file writes, no new processes where the OS allows), its own session so a
@@ -42,7 +45,7 @@ from functools import lru_cache
 from typing import IO, Any, Literal
 
 from tervon.engines import register_builtin_engines
-from tervon.engines.base import AnalysisInput, EngineResult, FindingData
+from tervon.engines.base import AnalysisInput, EngineResult, FindingData, MemberSelection
 from tervon.engines.registry import get_engine
 from tervon.intake.indicators import Indicator, IndicatorKind
 from tervon.intake.types import InputType
@@ -205,14 +208,17 @@ def _indicator(raw: Any) -> Indicator:
 def _parse_reply(raw: bytes) -> EngineResult:
     try:
         data = json.loads(raw)
-        if not isinstance(data, dict) or set(data) != {"findings", "indicators"}:
-            raise TypeError("reply must have exactly findings and indicators")
+        if not isinstance(data, dict) or not (
+            {"findings", "indicators"} <= set(data) <= {"findings", "indicators", "members"}
+        ):
+            raise TypeError("reply must have findings and indicators, and maybe members")
         findings = data["findings"]
         if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
             raise TypeError("findings must be a list of objects")
         return EngineResult(
             findings=tuple(FindingData(**f) for f in findings),  # validates every field
             indicators=tuple(_indicator(i) for i in data["indicators"]),
+            members=data.get("members"),  # validated: a non-negative int or None
         )
     except Exception:  # anything malformed, however deep, is the engine's failure
         raise InvalidReply() from None
@@ -254,6 +260,7 @@ def run_isolated(
         "input_type": str(item.input_type),
         "filename": item.filename,
         "indicators": [[str(i.kind), i.value] for i in item.indicators],
+        "members": None if (m := item.members) is None else [m.lo, m.hi, list(m.exclude)],
     }
     workdir = tempfile.mkdtemp(prefix="tervon-engine-")  # mode 0700, empty
     try:
@@ -327,6 +334,17 @@ def up_interfaces() -> list[str]:
     return up
 
 
+def _member_selection(raw: Any) -> MemberSelection | None:
+    """The header's [lo, hi, [excluded...]], or None when absent or malformed (then the engine
+    reads every member, as without a selection)."""
+    if not (isinstance(raw, list) and len(raw) == 3 and isinstance(raw[2], list)):
+        return None
+    try:
+        return MemberSelection(raw[0], raw[1], tuple(raw[2]))
+    except ValueError:
+        return None
+
+
 def _child_main() -> int:
     harden_process()
     stdin = sys.stdin.buffer
@@ -348,12 +366,15 @@ def _child_main() -> int:
         header["filename"],
         stdin.read(),
         tuple(Indicator(IndicatorKind(k), v) for k, v in header["indicators"]),
+        _member_selection(header.get("members")),
     )
     result = engine.analyze(item)
-    reply = {
+    reply: dict[str, Any] = {
         "findings": [dataclasses.asdict(f) for f in result.findings],
         "indicators": [[str(i.kind), i.value] for i in result.indicators],
     }
+    if result.members is not None:
+        reply["members"] = result.members
     sys.stdout.write(json.dumps(reply))
     sys.stdout.flush()
     return 0

@@ -7,18 +7,19 @@ import re
 import sys
 import time
 import zipfile
+from dataclasses import replace
 
 import pytest
 
 from tervon.engines import registry
-from tervon.engines.base import AnalysisInput, FindingData, Severity
+from tervon.engines.base import AnalysisInput, FindingData, MemberSelection, Severity
 from tervon.engines.codebase import CodebaseEngine, RepositoryUnreadable, report
 from tervon.engines.codebase.budget import Budget
 from tervon.engines.codebase.files import FileKind
 from tervon.engines.codebase.manifests import MAX_PACKAGE_REPLY_BYTES
 from tervon.intake.indicators import Indicator, IndicatorKind
 from tervon.intake.types import InputType
-from tervon.workers.isolation import EngineCrashed, run_isolated
+from tervon.workers.isolation import EngineCrashed, _member_selection, run_isolated
 from tests.engines.codebase.sources import HELLO
 
 MB = 1_000_000
@@ -959,3 +960,54 @@ def test_manifest_heavy_repository_in_strict_child() -> None:
     assert "package_cap" in truncated
     if "deadline" not in truncated:
         assert stats["seconds"] < 18
+
+
+def _selection_repo() -> AnalysisInput:
+    files = {f"r/f{i}.py": b"x = 1\n" for i in range(6)}
+    files["r/f4.py"] = b'key = "AK' + b'IASYNTHETICTEST000"\n'
+    return _item(_zip(files))
+
+
+def test_member_selection_reads_only_its_range_and_reports_the_member_count() -> None:
+    item = replace(_selection_repo(), members=MemberSelection(2, 5))
+    result = CodebaseEngine().analyze(item)
+    rules = _by_rule(result.findings)
+    assert rules["code.inventory"].evidence == "source:python 3"
+    assert "secret.aws_access_key" in rules  # f4 is member 4 in sorted order
+    assert "code.truncated" not in rules
+    assert result.members == 6
+    empty = CodebaseEngine().analyze(replace(item, members=MemberSelection(0, 0)))
+    assert empty.members == 6 and _by_rule(empty.findings)["code.inventory"].evidence == "No files"
+    assert CodebaseEngine().analyze(_selection_repo()).members is None  # only when asked
+
+
+def test_excluded_members_are_counted_as_engine_crash() -> None:
+    item = replace(_selection_repo(), members=MemberSelection(0, 100, (1, 4, 50)))
+    rules = _by_rule(CodebaseEngine().analyze(item).findings)
+    assert rules["code.inventory"].evidence == "source:python 4"
+    assert "secret.aws_access_key" not in rules  # f4 was excluded
+    assert rules["code.truncated"].evidence == "Skipped: engine_crash 2"  # 50 is past the end
+
+
+@pytest.mark.parametrize(
+    "args",
+    [(-1, 2), (3, 2), (0, True), ("0", 2), (0, 2, (1,) * 9), (0, 2, (-1,)), (0, 2, ("1",))],
+)
+def test_member_selection_is_validated(args: tuple[object, ...]) -> None:
+    with pytest.raises(ValueError):
+        MemberSelection(*args)  # type: ignore[arg-type]
+
+
+def test_member_selection_and_count_cross_the_child_boundary() -> None:
+    item = replace(_selection_repo(), members=MemberSelection(0, 6, (4,)))
+    result = run_isolated("codebase", item, 30, 512 * MB, MODE)
+    rules = _by_rule(result.findings)
+    assert result.members == 6
+    assert "secret.aws_access_key" not in rules
+    assert rules["code.truncated"].evidence == "Skipped: engine_crash 1"
+
+
+@pytest.mark.parametrize("raw", [None, "x", [0], [0, 2, "a"], [0, 2, [1] * 9], [5, 1, []], {}])
+def test_child_ignores_a_bad_selection_header(raw: object) -> None:
+    assert _member_selection(raw) is None
+    assert _member_selection([1, 3, [2]]) == MemberSelection(1, 3, (2,))

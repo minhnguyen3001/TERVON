@@ -88,8 +88,9 @@ def reap_stuck(session: Session, older_than_s: float) -> int:
     and delete their payloads. Commits. Returns how many were reaped.
 
     Activity is the newest AnalysisEvent time (started_at alone would miss progress), falling
-    back to Analysis.created_at. A live worker emits an event at least once per engine, and
-    each engine is bounded by the analysis timeout. Not org-scoped, like claim_next."""
+    back to Analysis.created_at. A live worker emits an event before each engine child (the
+    codebase crash search too, before each retry child), and each child is bounded by the
+    analysis timeout. Not org-scoped, like claim_next."""
     last_activity = func.coalesce(
         select(func.max(AnalysisEvent.created_at))
         .where(AnalysisEvent.analysis_id == Analysis.id)

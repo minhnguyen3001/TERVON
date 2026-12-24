@@ -1,4 +1,6 @@
+import io
 import threading
+import zipfile
 from collections.abc import Iterator
 from uuid import UUID
 
@@ -240,7 +242,9 @@ def test_payload_deleted_on_unexpected_exception(db: Session) -> None:
     _only(FakeEngine("one"))
     analysis_id = _job(db)
 
-    def broken_runner(engine: DetectionEngine, item: AnalysisInput) -> EngineResult:
+    def broken_runner(
+        engine: DetectionEngine, item: AnalysisInput, timeout_s: float
+    ) -> EngineResult:
         return "not a result"  # type: ignore[return-value]
 
     process(db, analysis_id, runner=broken_runner)
@@ -369,13 +373,17 @@ def test_isolation_errors_use_fixed_messages(db: Session, exc: Exception, error:
     _only(FakeEngine("one"))
     analysis_id = _job(db)
 
-    def failing(engine: DetectionEngine, item: AnalysisInput) -> EngineResult:
+    calls = []
+
+    def failing(engine: DetectionEngine, item: AnalysisInput, timeout_s: float) -> EngineResult:
+        calls.append(item.members)
         raise exc
 
     process(db, analysis_id, failing)
     analysis = db.get(Analysis, analysis_id)
     assert analysis is not None and analysis.status == "failed"
     assert analysis.error == error
+    assert calls == [None]  # another engine's crash is never retried
     assert _payload_count(db) == 0
 
 
@@ -463,11 +471,13 @@ def test_job_reaped_mid_flight_is_not_resurrected(db_engine: Engine, db: Session
     _only(FakeEngine("one"))
     analysis_id = _job(db)
 
-    def reaped_while_running(engine: DetectionEngine, item: AnalysisInput) -> EngineResult:
+    def reaped_while_running(
+        engine: DetectionEngine, item: AnalysisInput, timeout_s: float
+    ) -> EngineResult:
         with Session(db_engine) as other:  # another worker's reaper
             _backdate(other, analysis_id, 3600)
             assert reap_stuck(other, older_than_s=120) == 1
-        return run_direct(engine, item)
+        return run_direct(engine, item, timeout_s)
 
     process(db, analysis_id, reaped_while_running)
     db.expire_all()
@@ -483,7 +493,9 @@ def test_event_written_elsewhere_does_not_collide(db_engine: Engine, db: Session
     _only(FakeEngine("one"))
     analysis_id = _job(db)
 
-    def writes_an_event(engine: DetectionEngine, item: AnalysisInput) -> EngineResult:
+    def writes_an_event(
+        engine: DetectionEngine, item: AnalysisInput, timeout_s: float
+    ) -> EngineResult:
         with Session(db_engine) as other:
             top = other.scalar(
                 select(func.max(AnalysisEvent.seq)).where(AnalysisEvent.analysis_id == analysis_id)
@@ -492,7 +504,7 @@ def test_event_written_elsewhere_does_not_collide(db_engine: Engine, db: Session
                 AnalysisEvent(analysis_id=analysis_id, seq=(top or 0) + 1, message="x", progress=0)
             )
             other.commit()
-        return run_direct(engine, item)
+        return run_direct(engine, item, timeout_s)
 
     process(db, analysis_id, writes_an_event)
     db.expire_all()
@@ -545,3 +557,88 @@ def test_claim_sets_started_at(db: Session) -> None:
     assert analysis.started_at is None
     claimed = claim_next(db)
     assert claimed is not None and claimed.started_at is not None
+
+
+def _repo_job(db: Session, n: int, secret_at: int) -> UUID:
+    files = {f"src/f{i:03d}.py": b"x = 1\n" for i in range(n)}
+    files[f"src/f{secret_at:03d}.py"] = b'key = "AK' + b'IASYNTHETICTEST000"\n'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    analysis = enqueue(db, _org(db), InputType.REPOSITORY, "repo.zip", buf.getvalue())
+    claimed = claim_next(db)
+    assert claimed is not None and claimed.id == analysis.id
+    return analysis.id
+
+
+def _codebase_child(n: int, culprit: int, calls: list[tuple[str, float]]) -> Runner:
+    """Crashes when it would read member `culprit`, else runs the engine in-process."""
+
+    def child(engine: DetectionEngine, item: AnalysisInput, timeout_s: float) -> EngineResult:
+        if engine.name != "codebase":
+            return run_direct(engine, item, timeout_s)
+        calls.append((engine.name, timeout_s))
+        m = item.members
+        if m is None or (m.lo <= culprit < min(m.hi, n) and culprit not in m.exclude):
+            raise EngineCrashed(-11)
+        return run_direct(engine, item, timeout_s)
+
+    return child
+
+
+def test_codebase_crash_retries_without_the_crashing_file(db: Session) -> None:
+    analysis_id = _repo_job(db, 10, secret_at=8)
+    calls: list[tuple[str, float]] = []
+    process(db, analysis_id, _codebase_child(10, 2, calls))
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None and analysis.status == "succeeded"
+    rows = {f.rule_id: f.evidence for f in db.scalars(select(Finding))}
+    assert "secret.aws_access_key" in rows
+    assert rows["code.truncated"] == "Skipped: engine_crash 1"
+    messages = [e.message for e in _events(db, analysis_id)]
+    retries = messages.count("codebase engine crashed; retrying without some files")
+    assert retries == len(calls) - 1 >= 2  # one event before each retry child
+    first_retry = messages.index("codebase engine crashed; retrying without some files")
+    assert messages[first_retry - 1] == "engine codebase started"
+    assert "src" not in "".join(messages) and "f00" not in "".join(messages)
+    assert {t for _, t in calls} == {Settings().analysis_timeout_seconds}  # fast children
+    assert _payload_count(db) == 0
+
+
+@pytest.mark.parametrize(
+    ("exc", "error"),
+    [(AnalysisTimeout(), "analysis timed out"), (IsolationUnavailable(), "isolation unavailable")],
+)
+def test_codebase_timeout_or_isolation_failure_is_not_retried(
+    db: Session, exc: Exception, error: str
+) -> None:
+    analysis_id = _repo_job(db, 4, secret_at=0)
+    calls = []
+
+    def failing(engine: DetectionEngine, item: AnalysisInput, timeout_s: float) -> EngineResult:
+        if engine.name != "codebase":
+            return run_direct(engine, item, timeout_s)
+        calls.append(item.members)
+        raise exc
+
+    process(db, analysis_id, failing)
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None and (analysis.status, analysis.error) == ("failed", error)
+    assert calls == [None]
+
+
+def test_codebase_crash_that_cannot_be_isolated_fails_as_before(db: Session) -> None:
+    analysis_id = _repo_job(db, 4, secret_at=0)
+
+    def always(engine: DetectionEngine, item: AnalysisInput, timeout_s: float) -> EngineResult:
+        if engine.name != "codebase":
+            return run_direct(engine, item, timeout_s)
+        raise EngineCrashed(-11)
+
+    process(db, analysis_id, always)
+    analysis = db.get(Analysis, analysis_id)
+    assert analysis is not None and analysis.status == "failed"
+    assert analysis.error == "engine codebase crashed"
+    assert db.scalar(select(func.count()).select_from(Finding)) == 0
+    assert _payload_count(db) == 0

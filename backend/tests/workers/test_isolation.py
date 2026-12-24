@@ -176,6 +176,19 @@ def test_malformed_reply_is_a_failure() -> None:
         run("t_garbage")
 
 
+@pytest.mark.parametrize("members", [b"-1", b"true", b'"3"', b"1.5", b"2147483648"])
+def test_bad_member_count_in_reply_is_a_failure(members: bytes) -> None:
+    item = AnalysisInput(InputType.EMAIL, None, members, ())
+    with pytest.raises(InvalidReply):
+        run_isolated("t_bad_members", item, 20, 512 * MB, "none", extra_modules=HELPERS)
+
+
+def test_good_member_count_in_reply_roundtrips() -> None:
+    item = AnalysisInput(InputType.EMAIL, None, b"7", ())
+    result = run_isolated("t_bad_members", item, 20, 512 * MB, "none", extra_modules=HELPERS)
+    assert result.members == 7
+
+
 def test_child_gets_no_secrets_and_no_db_layer(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TERVON_SERVER_SECRET", "s" * 40)
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h/d")

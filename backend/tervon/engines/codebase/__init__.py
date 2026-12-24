@@ -10,7 +10,9 @@ lang_go.py) is scanned by them, also when its tree has syntax errors; their evid
 source line, cut and cleaned (patterns.py). A .h file is read as C++ when a .cpp, .cc or .hpp
 file shares its folder (files.cpp_folders), else as C. Dependency manifests (manifests.py)
 give `package` indicators, the first MAX_PACKAGES different ones in file order, and a
-`code.dependencies` finding with counts by ecosystem only. Finding paths go through
+`code.dependencies` finding with counts by ecosystem only. With a MemberSelection (the
+runner's crash search) only the selected members of the sorted walk are read, the excluded ones
+are counted as engine_crash, and the result carries the member count. Finding paths go through
 display_path. Other finding text here is fixed and carries counts and fixed kind names only,
 never names or content from the input.
 """
@@ -21,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 
-from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severity
+from tervon.engines.base import AnalysisInput, EngineResult, FindingData, MemberSelection, Severity
 from tervon.engines.codebase.budget import Budget, SkipReason
 from tervon.engines.codebase.files import FileKind, classify, cpp_folders, display_path
 from tervon.engines.codebase.lang_c import scan as scan_c
@@ -91,13 +93,17 @@ class CodebaseEngine:
         except (UnsafeArchive, UploadTooLarge):
             raise RepositoryUnreadable() from None  # defence in depth: the API checked it too
         files = _strip_top_folder(files)
+        cpp = cpp_folders(files)  # from every member, so a selection reads .h files the same way
+        names = sorted(files)
+        total = len(names)
+        if (selection := item.members) is not None:
+            names = _select(names, selection, budget)
         counts: Counter[FileKind] = Counter()
         hits: list[FindingData] = []
         analysed = 0
         packages = _Packages()
         manifests_read = 0
-        cpp = cpp_folders(files)
-        for path in sorted(files):
+        for path in names:
             data = files.pop(path)  # free each member once read
             kind = classify(path, len(data), cpp)
             if kind not in _NOT_TEXT and b"\x00" in data[:_BINARY_SNIFF]:
@@ -137,6 +143,7 @@ class CodebaseEngine:
         return EngineResult(
             findings=tuple(findings),
             indicators=tuple(Indicator(IndicatorKind.PACKAGE, v) for v in packages.listed),
+            members=None if selection is None else total,
         )
 
 
@@ -182,6 +189,16 @@ def _dependencies(manifests_read: int, packages: Mapping[str, str]) -> str | Non
     by_ecosystem = Counter(packages.values())
     listed = ", ".join(f"{e} {by_ecosystem[e]}" for e in sorted(by_ecosystem)) or "0"
     return f"Manifests read {manifests_read}; packages listed: {listed}"
+
+
+def _select(names: list[str], selection: MemberSelection, budget: Budget) -> list[str]:
+    """The members [lo, hi) of the sorted walk minus the excluded ones; excluded members that
+    exist are counted as engine_crash (files that crashed the analyser in an earlier run)."""
+    end = min(selection.hi, len(names))
+    excluded = {i for i in selection.exclude if selection.lo <= i < end}
+    if excluded:
+        budget.skip(SkipReason.ENGINE_CRASH, len(excluded))
+    return [names[i] for i in range(selection.lo, end) if i not in excluded]
 
 
 def _test_twin(hit: RawHit) -> RawHit:

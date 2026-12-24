@@ -3,11 +3,17 @@
 The input is untrusted: nothing derived from it (bytes, filename, exception messages, which may
 echo it) goes into logs, events or Analysis.error. Those only get fixed phrases, engine names
 and exception type names.
+
+When the codebase child crashes (a file the parse sampling let through can take more memory
+than the child has), without_crashing_files finds the members that crash it on their own and
+runs it once more without them; see there.
 """
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from uuid import UUID
 
 from sqlalchemy import delete, func, select
@@ -16,7 +22,14 @@ from sqlalchemy.orm import Session
 from tervon.core.config import get_settings
 from tervon.db.models import Analysis, AnalysisEvent, AnalysisPayload, Finding
 from tervon.db.models import Indicator as IndicatorRow
-from tervon.engines.base import AnalysisInput, Engine, EngineResult, FindingData
+from tervon.engines.base import (
+    MAX_EXCLUDED,
+    AnalysisInput,
+    Engine,
+    EngineResult,
+    FindingData,
+    MemberSelection,
+)
 from tervon.engines.codebase.files import clean_text, display_path
 from tervon.engines.codebase.rules import RULES as CODE_RULES
 from tervon.engines.phishing.rules import REMEDIATION, RULES
@@ -34,25 +47,88 @@ from tervon.workers.isolation import (
 
 log = logging.getLogger(__name__)
 
-# Runs one engine on one input.
-Runner = Callable[[Engine, AnalysisInput], EngineResult]
+# Runs one engine on one input; the third argument is the child's timeout in seconds.
+Runner = Callable[[Engine, AnalysisInput, float], EngineResult]
+
+RETRY_MESSAGE = "codebase engine crashed; retrying without some files"  # the event, fixed
+MAX_RETRY_RUNS = 16  # extra child runs after a crash: count probe, probes, final run
+MAX_CULPRITS = MAX_EXCLUDED  # members that crash the child on their own
 
 _FINAL = ("succeeded", "failed", "expired")
 _TEXT_LEN = 500  # Analysis.error and AnalysisEvent.message
 _KIND_LEN, _VALUE_LEN = 32, 2048  # Indicator.kind and Indicator.value
 
 
-def run_direct(engine: Engine, item: AnalysisInput) -> EngineResult:
-    """In-process, no isolation: tests only."""
+def run_direct(engine: Engine, item: AnalysisInput, timeout_s: float) -> EngineResult:
+    """In-process, no isolation, no timeout: tests only."""
     return engine.analyze(item)
 
 
-def run_configured(engine: Engine, item: AnalysisInput) -> EngineResult:
-    """The worker's runner: the engine in a locked-down child, limits from Settings."""
+def run_configured(engine: Engine, item: AnalysisInput, timeout_s: float) -> EngineResult:
+    """The worker's runner: the engine in a locked-down child, memory and mode from Settings."""
     s = get_settings()
-    return run_isolated(
-        engine.name, item, s.analysis_timeout_seconds, s.engine_memory_bytes, s.isolation_mode
-    )
+    return run_isolated(engine.name, item, timeout_s, s.engine_memory_bytes, s.isolation_mode)
+
+
+def without_crashing_files(
+    engine: Engine,
+    item: AnalysisInput,
+    runner: Runner,
+    on_retry: Callable[[], None],
+    timeout_s: float,
+) -> EngineResult:
+    """After the codebase child crashed on `item`: find the members that crash it on their own
+    and return one normal run over all the others (they are counted as engine_crash).
+
+    Probe runs only answer "does this selection crash?"; nothing from them is kept. A count
+    probe (an empty selection) gets the member count, then each crashing range is split in
+    half and both halves probed, recursing into the halves that crash; a single member that
+    crashes is a culprit. Gives up with EngineCrashed (the failure without this search) after
+    MAX_RETRY_RUNS child runs, after 2 x `timeout_s` seconds (each child gets at most what is
+    left), when a child times out or isolation fails, past MAX_CULPRITS culprits, when a range
+    crashes but neither half does, or when the final run crashes. `on_retry` runs before each
+    child (the runner emits an AnalysisEvent, so the reaper sees activity)."""
+    end = time.monotonic() + 2 * timeout_s
+    runs = 0
+
+    def run(selection: MemberSelection) -> EngineResult | None:
+        """The run's result, or None when the child crashed."""
+        nonlocal runs
+        if runs >= MAX_RETRY_RUNS:
+            raise EngineCrashed(None)
+        runs += 1
+        on_retry()
+        left = end - time.monotonic()
+        if left <= 0:
+            raise EngineCrashed(None)
+        try:
+            return runner(engine, replace(item, members=selection), min(timeout_s, left))
+        except EngineCrashed:  # also InvalidReply
+            return None
+        except (AnalysisTimeout, IsolationUnavailable):
+            raise EngineCrashed(None) from None  # not a crash: do not guess, fail as before
+
+    counted = run(MemberSelection(0, 0))
+    if counted is None or not counted.members:
+        raise EngineCrashed(None)
+    culprits: list[int] = []
+    crashing = [(0, counted.members)]  # ranges known to crash, searched depth first
+    while crashing:
+        lo, hi = crashing.pop()
+        if hi - lo == 1:
+            culprits.append(lo)
+            if len(culprits) > MAX_CULPRITS:
+                raise EngineCrashed(None)
+            continue
+        mid = (lo + hi) // 2
+        halves = [(a, b) for a, b in ((lo, mid), (mid, hi)) if run(MemberSelection(a, b)) is None]
+        if not halves:  # only members together crash it: no file to skip
+            raise EngineCrashed(None)
+        crashing.extend(reversed(halves))  # the first half next
+    final = run(MemberSelection(0, counted.members, tuple(sorted(culprits))))
+    if final is None:
+        raise EngineCrashed(None)
+    return final
 
 
 class _EngineFailed(Exception):
@@ -178,12 +254,24 @@ def process(session: Session, analysis_id: UUID, runner: Runner = run_configured
         emit("indicators extracted", 10)
 
         engines = engines_for(input_type)
+        timeout = get_settings().analysis_timeout_seconds
         results: list[tuple[Engine, EngineResult]] = []
         indicators: dict[Indicator, None] = dict.fromkeys(found)
         for i, engine in enumerate(engines):
-            emit(f"engine {engine.name} started", 10 + 80 * i // len(engines))
+            progress = 10 + 80 * i // len(engines)
+            emit(f"engine {engine.name} started", progress)
             try:
-                result = runner(engine, item)
+                try:
+                    result = runner(engine, item, timeout)
+                except EngineCrashed:
+                    if engine.name != "codebase":
+                        raise
+                    log.warning("analysis %s: engine codebase crashed, retrying", analysis_id)
+                    result = without_crashing_files(
+                        engine, item, runner, partial(emit, RETRY_MESSAGE, progress), timeout
+                    )
+            except _NoLongerRunning:
+                raise
             except Exception as exc:
                 raise _EngineFailed(engine.name, exc) from None
             results.append((engine, result))

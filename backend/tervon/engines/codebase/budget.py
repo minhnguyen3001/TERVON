@@ -8,6 +8,7 @@ from enum import StrEnum
 
 class SkipReason(StrEnum):
     DEADLINE = "deadline"
+    ENGINE_CRASH = "engine_crash"
     FILE_TOO_LARGE = "file_too_large"
     FINDING_CAP = "finding_cap"
     IMPORT_CAP = "import_cap"

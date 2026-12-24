@@ -107,6 +107,7 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
         "Build and CI scripts",
         "Binary and generated files",
         "Anything past the size, time or file-count limits",
+        "Files that made the code analyser stop (skipped and counted)",
         "Secrets past the first 10,000 characters of a line",
         "Encoded or split secrets",
         "Secrets in version-control history",

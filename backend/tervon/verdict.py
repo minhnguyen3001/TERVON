@@ -28,6 +28,7 @@ _CODE_DID_NOT_CHECK = (
     "Build and CI scripts",
     "Binary and generated files",
     "Anything past the size, time or file-count limits",
+    "Files that made the code analyser stop (skipped and counted)",
     "Secrets past the first 10,000 characters of a line",
     "Encoded or split secrets",
     "Secrets in version-control history",

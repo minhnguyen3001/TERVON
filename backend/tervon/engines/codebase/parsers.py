@@ -122,7 +122,9 @@ def parse_bounded(
     """Parse `source`, or return None if it would cost more than `max_seconds`, more memory than
     the address-space limit leaves free (Linux), or `halt()` returns True. This is a heuristic on
     samples taken from the start of the file: a benign prefix followed by a hostile tail is NOT
-    caught and can end the child (engine crash, fail closed). Needs crash-bisect in the runner."""
+    caught and can end the child (engine crash). The runner's crash search
+    (workers.runner.without_crashing_files) then finds such files and runs again without them,
+    counted as engine_crash; past its limits the analysis fails closed as before."""
     parser = get_parser(language)
     limit = _as_limit()
     start = time.monotonic()

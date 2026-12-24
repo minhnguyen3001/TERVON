@@ -48,17 +48,46 @@ def _as_tuple(owner: str, name: str, value: Any, element: type) -> tuple[Any, ..
     return tuple(value)
 
 
+def _is_index(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= _MAX_LINE
+
+
+@dataclass(frozen=True)
+class MemberSelection:
+    """Which repository members one codebase run reads, by index in the engine's sorted walk:
+    [lo, hi) minus `exclude`. The runner's crash search sets it; an excluded member inside the
+    repository is counted as engine_crash. At most MAX_EXCLUDED excluded members."""
+
+    lo: int
+    hi: int
+    exclude: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not (_is_index(self.lo) and _is_index(self.hi) and self.lo <= self.hi):
+            raise ValueError("lo and hi must be indices with lo <= hi")
+        exclude = tuple(self.exclude) if isinstance(self.exclude, (list, tuple)) else None
+        if exclude is None or len(exclude) > MAX_EXCLUDED or not all(map(_is_index, exclude)):
+            raise ValueError(f"exclude must be at most {MAX_EXCLUDED} indices")
+        object.__setattr__(self, "exclude", exclude)
+
+
+MAX_EXCLUDED = 8
+
+
 @dataclass(frozen=True)
 class AnalysisInput:
     input_type: InputType
     filename: str | None
     data: bytes
     indicators: tuple[Indicator, ...]
+    members: MemberSelection | None = None  # codebase crash search only
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self, "indicators", _as_tuple("AnalysisInput", "indicators", self.indicators, Indicator)
         )
+        if not (self.members is None or isinstance(self.members, MemberSelection)):
+            raise TypeError("AnalysisInput.members must be a MemberSelection or None")
 
 
 @dataclass(frozen=True)
@@ -117,8 +146,11 @@ class FindingData:
 class EngineResult:
     findings: tuple[FindingData, ...]
     indicators: tuple[Indicator, ...]
+    members: int | None = None  # the repository's member count, on a MemberSelection run only
 
     def __post_init__(self) -> None:
+        if not (self.members is None or _is_index(self.members)):
+            raise ValueError("members must be a non-negative integer or None")
         object.__setattr__(
             self, "findings", _as_tuple("EngineResult", "findings", self.findings, FindingData)
         )
