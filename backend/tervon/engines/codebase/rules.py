@@ -1211,6 +1211,195 @@ RULES["php.insecure_random.test_path"] = RULES["php.insecure_random"]._replace(
 )
 
 
+_RB_LIMITS = (
+    " TERVON matches each call, hash pair or assignment as written in the Ruby syntax tree, "
+    "by method name and with the receiver as written; it does not follow values across "
+    "statements or files, calls through send or aliases, or ERB templates, and it did not run "
+    "the code."
+)
+_RB_BUILT = (
+    "built from parts: a double-quoted string, heredoc or backticks with an interpolation "
+    "(#{...}) holding a variable or method call, or +, % or << joining one (TERVON does not "
+    "check what the value holds)"
+)
+
+
+def _rb(severity: Severity, cwe: str, explanation: str, remediation: str, plain: str) -> Rule:
+    return _code(severity, cwe, explanation, remediation, plain, _RB_LIMITS)
+
+
+RULES |= {
+    "rb.eval": _rb(
+        Severity.HIGH,
+        "CWE-95",
+        "eval, instance_eval, class_eval or module_eval is given Ruby code that is not written "
+        "out (it holds a variable or method call, or an interpolation of one; a block is not "
+        "reported). If any part comes from outside, an attacker can run their own code on the "
+        "server.",
+        "Do not build code to run: use a lookup table, case or public_send with a fixed list of "
+        "allowed method names, or define_method with a block.",
+        "TERVON found Ruby code run with eval from text that can change.",
+    ),
+    "rb.shell_interpolation": _rb(
+        Severity.HIGH,
+        "CWE-78",
+        "Backticks or %x hold an interpolated variable or call, or system, exec, spawn, "
+        "IO.popen or an Open3 call (capture2, capture2e, capture3, popen2, popen2e, popen3) is "
+        "given one command string "
+        + _RB_BUILT
+        + ". A single command string runs in a shell, so if any part comes from outside, an "
+        "attacker can change the command or add their own.",
+        "Pass the program and each argument separately, for example system('ls', '-l', dir) or "
+        "Open3.capture2('git', 'log', ref), so no shell reads them, and check every argument "
+        "against what you expect; Shellwords.escape on each value is the least to do.",
+        "TERVON found code that runs a shell command built from text that can change.",
+    ),
+    "rb.marshal_load": _rb(
+        Severity.HIGH,
+        "CWE-502",
+        "Marshal.load or Marshal.restore is given data that is not written out (a deep copy, "
+        "Marshal.load(Marshal.dump(x)), is not reported). Marshal data can create objects of "
+        "any loaded class, and loading crafted data can run code an attacker chose.",
+        "Use JSON (JSON.parse) for data from outside. Load Marshal data only from a source you "
+        "control, and check its signature first (for example with ActiveSupport::MessageVerifier).",
+        "TERVON found Ruby objects read with Marshal from data that can change, which can let an "
+        "attacker run code.",
+    ),
+    "rb.yaml_unsafe_load": _rb(
+        Severity.HIGH,
+        "CWE-502",
+        "YAML.load or Psych.load is given data that is not written out without "
+        "permitted_classes:, or YAML.unsafe_load or unsafe_load_file is. Before Psych 4 (Ruby "
+        "3.1) YAML.load could create objects of any class, and unsafe_load always can; loading "
+        "crafted YAML that way can run an attacker's code. On Psych 4 and later YAML.load reads "
+        "only basic types unless told otherwise, so check which version the project uses.",
+        "Use YAML.safe_load (with permitted_classes: for the few classes you need) for data from "
+        "outside, and never unsafe_load it.",
+        "TERVON found code that reads YAML in a way that can create any Ruby object.",
+    ),
+    "rb.sql_interpolation": _rb(
+        Severity.HIGH,
+        "CWE-89",
+        "The first argument of an Active Record or database query method (where, where.not, "
+        "rewhere, having, order, reorder, group, joins, from, select, pluck, find_by, "
+        "find_by_sql, count_by_sql, exists?, update_all, delete_all, execute, exec_query, "
+        "exec_update, exec_delete, exec_insert, select_all, select_one, select_value, "
+        "select_values, select_rows, a query or exec method on any receiver, or Arel.sql) is "
+        + _RB_BUILT
+        + ". If any part comes from outside, an attacker can change the query.",
+        "Use placeholders and let the database driver pass the values: where('name = ?', name) "
+        "or where(name: name), and for raw SQL sanitize_sql_array or exec_query with binds. "
+        "Check column names for order and group against a fixed list.",
+        "TERVON found what looks like a database query built by putting text into it, which "
+        "can allow SQL injection.",
+    ),
+    "rb.tls_verify_off": _rb(
+        Severity.HIGH,
+        "CWE-295",
+        "Certificate checks are turned off: OpenSSL::SSL::VERIFY_NONE is given to verify_mode "
+        "or verify_ssl (as a hash pair or a setting) or assigned over VERIFY_PEER, or a verify, "
+        "verify_ssl, ssl_verify_peer, ssl_verifypeer or ssl_verifyhost option or setting is set "
+        "to false or 0 (the Faraday, HTTParty, rest-client, Excon and Typhoeus options; any "
+        "hash with such a key counts). Anyone on the network path can then read or change the "
+        "traffic.",
+        "Leave verification on (OpenSSL::SSL::VERIFY_PEER, the library's default). For a "
+        "private certificate authority, give its certificate with ca_file or cert_store.",
+        "TERVON found a connection that does not check the server's certificate.",
+    ),
+    "rb.weak_hash": _rb(
+        Severity.MEDIUM,
+        "CWE-327",
+        "Digest::MD5 or Digest::SHA1 (also under OpenSSL::Digest::) is used, or "
+        "OpenSSL::Digest.new, digest or hexdigest is given 'md5' or 'sha1'. Both are broken "
+        "for security uses such as passwords, signatures or integrity checks.",
+        "Use Digest::SHA256 or OpenSSL::Digest.new('SHA256') or stronger; for passwords use a "
+        "password hash such as bcrypt (has_secure_password) or argon2.",
+        "TERVON found a weak hash function (MD5 or SHA-1).",
+    ),
+    "rb.cors_any_origin_credentials": _rb(
+        Severity.HIGH,
+        "CWE-942",
+        "Cross-origin access is open to every origin (rack-cors origins '*' or /.*/, or an "
+        "Access-Control-Allow-Origin header set to * with set_header, add_header, a hash pair "
+        "or headers[...] =) in a file that also allows credentials (credentials: true or an "
+        "Access-Control-Allow-Credentials: true header, anywhere in the file, comments "
+        "included). Code that allows credentials for every origin often echoes the caller's "
+        "origin, so any web site a signed-in user visits can send requests with the user's "
+        "cookies and read the answers.",
+        "List the exact origins that may call the service, and allow credentials only for those.",
+        "TERVON found cross-origin access open to every web site with the user's cookies.",
+    ),
+    "rb.cors_any_origin": _rb(
+        Severity.LOW,
+        "CWE-942",
+        "Cross-origin access is open to every origin: rack-cors origins '*' or /.*/, or an "
+        "Access-Control-Allow-Origin header set to * with set_header, add_header, a hash pair "
+        "or headers[...] =. Any web site can read the answers; that is fine for public data, "
+        "not for anything private.",
+        "List the exact origins that may call the service, unless the data is public.",
+        "TERVON found cross-origin access open to every web site.",
+    ),
+    "rb.cookie_insecure": _rb(
+        Severity.MEDIUM,
+        "CWE-614",
+        "A cookie's Secure or HttpOnly flag is written out as false: a secure: or httponly: "
+        "false pair in a call or assignment whose text before it names a cookie or session "
+        "(cookies[:id] = {...}, set_cookie, session_store, Rack::Session::Cookie). Without "
+        "Secure the cookie is also sent over plain HTTP; without HttpOnly page scripts can read "
+        "it, so a cross-site scripting bug can steal the session (CWE-1004). Flags left out are "
+        "not reported.",
+        "Set secure: true and httponly: true (and same_site) on session and login cookies, and "
+        "serve the site over HTTPS (config.force_ssl = true).",
+        "TERVON found a cookie with its Secure or HttpOnly protection turned off.",
+    ),
+    "rb.tls_old_version": _rb(
+        Severity.MEDIUM,
+        "CWE-326",
+        "An old TLS or SSL version is chosen: ssl_version, min_version or max_version set (as a "
+        "setting or a hash pair, also a version: pair) to :TLSv1, :TLSv1_1, :SSLv2 or :SSLv3 "
+        "(also their _client and _server forms), :TLS1, :TLS1_1, :SSL2, :SSL3 or "
+        "OpenSSL::SSL::TLS1_VERSION, TLS1_1_VERSION, SSL2_VERSION or SSL3_VERSION, or an "
+        "SSLContext made with one. These versions have known attacks and are turned off by "
+        "modern clients and servers.",
+        "Leave the version unset, or set min_version to OpenSSL::SSL::TLS1_2_VERSION or later.",
+        "TERVON found an old, weak TLS or SSL version.",
+    ),
+    "rb.weak_cipher": _rb(
+        Severity.MEDIUM,
+        "CWE-327",
+        "OpenSSL::Cipher.new is given a DES, triple DES, DESX, RC2, RC4, Blowfish, CAST5, IDEA "
+        "or SEED method or any -ecb method, written out, or OpenSSL::Cipher::DES, RC2, RC4, BF, "
+        "CAST5, IDEA or SEED is made, or another OpenSSL::Cipher:: class is made with :ECB. "
+        "These ciphers are broken or too weak, and ECB shows patterns in the data.",
+        "Use OpenSSL::Cipher.new('aes-256-gcm') with a new random IV for every message, or "
+        "RbNaCl's SecretBox.",
+        "TERVON found a weak or badly configured cipher.",
+    ),
+    "rb.bind_all_interfaces": _rb(
+        Severity.INFO,
+        "CWE-1327",
+        "A server is set to listen on every network interface: Sinatra's set :bind, Puma's "
+        "bind or a socket's bind, TCPServer.new or open, or a Host:, host:, BindAddress: or "
+        "bind: pair is given '0.0.0.0' or '::' (or Puma's tcp://0.0.0.0: form); a host: pair "
+        "in a client's options counts too. Anyone who can reach the machine can then reach the "
+        "service. It is normal for servers and inside containers, so this is listed only.",
+        "Listen on 127.0.0.1 unless the service must be reached from other machines, and put "
+        "it behind a firewall or proxy when it must.",
+        "TERVON listed a server set to listen on every network interface.",
+    ),
+    "rb.jwt_no_verify": _rb(
+        Severity.HIGH,
+        "CWE-347",
+        "ruby-jwt's JWT.decode is called with false as its third argument (verify off) or with "
+        "algorithm: or algorithms: 'none', or JWT.encode makes a token with 'none'. The "
+        "token's signature is then not checked (or there is none), so anyone can write a token "
+        "that is accepted.",
+        "Verify every token: JWT.decode(token, key, true, algorithm: 'HS256') with the "
+        "algorithm you use, and never turn verification off or allow 'none'.",
+        "TERVON found a JSON Web Token read without checking its signature.",
+    ),
+}
+
 _NET_LIMITS = (
     " TERVON reads only the start of each string literal, as written (not comments, not "
     "addresses later in the text, not addresses built from parts or read from settings), and "

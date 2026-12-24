@@ -24,8 +24,8 @@ counts (Guzzle's option name), and an Access-Control-Allow-Credentials: true hea
 the file (also in a comment) makes an any-origin header the HIGH rule; a random call in an
 assignment such as `$tokenCount = rand()` counts (token is a whole part of the name). The call
 rules share one query (one pattern for all their names); each rule takes its own names. Past a
-file's FILE_STEPS tree nodes looked at by these checks, the rest of its checks are not made and
-are counted as rule_cap.
+file's patterns.FILE_STEPS tree nodes looked at by these checks, the rest of its checks are not
+made and are counted as rule_cap.
 """
 
 import re
@@ -34,12 +34,14 @@ from functools import partial
 
 import tree_sitter
 
-from tervon.engines.codebase.budget import Budget, SkipReason
+from tervon.engines.codebase.budget import Budget
 from tervon.engines.codebase.patterns import (
     Exempt,
+    FileSteps,
     Node,
     PatternRule,
     Resolve,
+    holds,
     kind_exempt,
     named_items,
     run_rules,
@@ -48,7 +50,6 @@ from tervon.engines.codebase.patterns import (
 )
 from tervon.engines.codebase.secrets import RawHit
 
-FILE_STEPS = 50_000  # tree nodes the checks below look at per file; the rest counted as rule_cap
 _VARIABLES = frozenset({"variable_name", "dynamic_variable_name"})
 _VALUES = _VARIABLES | {
     "function_call_expression",
@@ -79,51 +80,21 @@ def _method(names: str) -> str:
     )
 
 
-class _File:
-    """One file's checks: its budget, tree root and the tree nodes they may still look at."""
+class _File(FileSteps):
+    """One file's checks (patterns.FileSteps) and whether it sets Allow-Credentials: true."""
 
     def __init__(self, root: Node, source: bytes, budget: Budget) -> None:
-        self.root, self.source, self.budget = root, source, budget
-        self.steps = FILE_STEPS
+        super().__init__(root, source, budget)
         self.credentials: bool | None = None  # an Allow-Credentials: true header in the file
-
-    def step(self) -> bool:
-        """Takes one node from the file's allowance; False (counted once per check) past it."""
-        if self.steps == 0:
-            self.budget.skip(SkipReason.RULE_CAP)
-            return False
-        self.steps -= 1
-        return True
-
-
-def _holds(
-    f: _File, node: Node | None, test: Callable[[Node], bool], skip: frozenset[str] = frozenset()
-) -> bool | None:
-    """Whether a node in the subtree passes `test`, in one cursor walk (not entering nodes of
-    the `skip` types); None past the file's allowance (counted)."""
-    if node is None:
-        return False
-    cursor = node.walk()
-    while True:
-        if not f.step():
-            return None
-        current = cursor.node
-        if current is not None and test(current):
-            return True
-        if (current is None or current.type not in skip) and cursor.goto_first_child():
-            continue
-        while not cursor.goto_next_sibling():
-            if not cursor.goto_parent():
-                return False
 
 
 def _value_in(f: _File, node: Node | None) -> bool:
     """Not written out: a variable or a call inside (unknown past the allowance: no)."""
-    return _holds(f, node, lambda n: n.type in _VALUES, _LITERALS) is True
+    return holds(f, node, lambda n: n.type in _VALUES, _LITERALS) is True
 
 
 def _variable_in(f: _File, node: Node | None) -> bool:
-    return _holds(f, node, lambda n: n.type in _VARIABLES, _LITERALS) is True
+    return holds(f, node, lambda n: n.type in _VARIABLES, _LITERALS) is True
 
 
 def _arguments(hit: Node, limit: int) -> list[Node]:
@@ -245,7 +216,7 @@ def _weak_hash(f: _File, hit: Node, source: bytes) -> bool:
         if len(args) < 2 or (_plain(args[0], source) or b"").lower() not in (b"md5", b"sha1"):
             return False
         args = args[1:]
-    return bool(args) and _holds(f, args[0], lambda n: _password_name(n, source)) is True
+    return bool(args) and holds(f, args[0], lambda n: _password_name(n, source)) is True
 
 
 _SECRET_SCOPES = {"function_definition", "method_declaration"}

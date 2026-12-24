@@ -38,7 +38,10 @@ describe("About page", () => {
     expect(codebase).toContain("runs 18 code security rules on Python files");
     // PHP (Phase 4a): its rules and the templates it does not parse.
     expect(codebase).toContain("14 on PHP files (for example eval, shell commands and backticks on changing text");
-    expect(codebase).toContain("(or for .tsx, .vue, .svelte and .phtml files)");
+    expect(codebase).toContain("(or for .tsx, .vue, .svelte, .phtml and .erb files)");
+    // Ruby (Phase 4a): its rules and the templates it does not parse.
+    expect(codebase).toContain("14 on Ruby files (for example eval, shell commands and backticks with text put into them");
+    expect(codebase).toContain("ERB templates are not parsed");
     expect(codebase).toContain("servers set to listen on every interface (listed as information only)");
     expect(codebase).toContain("cookies with Secure or HttpOnly turned off and JSON Web Tokens accepted without a signature");
     expect(codebase).toContain("ftp:// and telnet:// addresses in test, fixture, example or docs folders are listed as information only");

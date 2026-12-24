@@ -1,0 +1,7 @@
+# SYNTHETIC evaluation snippet for TERVON: invented code, not from any real project.
+
+class Handler
+  def restore(params)
+    JSON.parse(Base64.decode64(params[:state]))
+  end
+end

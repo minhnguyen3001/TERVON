@@ -6,10 +6,11 @@ order and parsed one at a time; each tree is dropped before the next file. Every
 counted in a `code.truncated` finding. Every text file (not binary, vendored or minified) is
 scanned for secrets (secrets.py): a secret's evidence is its masked value. A parsed file in a
 language with pattern rules (lang_python.py, lang_javascript.py, lang_java.py, lang_c.py,
-lang_go.py, lang_php.py) is scanned by them, also when its tree has syntax errors; their
-evidence is the source line, cut and cleaned (patterns.py). Their string literals are also
-checked for clear-text network addresses (literals.py), with the same evidence. A .h file is
-read as C++ when a .cpp, .cc or .hpp file shares its folder (files.cpp_folders), else as C.
+lang_go.py, lang_php.py, lang_ruby.py) is scanned by them, also when its tree has syntax
+errors; their evidence is the source line, cut and cleaned (patterns.py). Their string literals
+are also checked for clear-text network addresses (literals.py), with the same evidence. A .h
+file is read as C++ when a .cpp, .cc or .hpp file shares its folder (files.cpp_folders), else
+as C.
 Dependency manifests (manifests.py) give `package` indicators, the first MAX_PACKAGES
 different ones in file order, and a `code.dependencies` finding with counts by ecosystem only.
 With a MemberSelection (the runner's crash search) only the selected members of the sorted walk are
@@ -37,6 +38,7 @@ from tervon.engines.codebase.lang_java import scan as scan_java
 from tervon.engines.codebase.lang_javascript import scan as scan_javascript
 from tervon.engines.codebase.lang_php import scan as scan_php
 from tervon.engines.codebase.lang_python import scan as scan_python
+from tervon.engines.codebase.lang_ruby import scan as scan_ruby
 from tervon.engines.codebase.literals import scan_literals
 from tervon.engines.codebase.manifests import (
     MAX_MANIFEST_BYTES,
@@ -74,6 +76,7 @@ _SCANNERS: dict[str, Callable[..., list[RawHit]]] = {  # pattern-rule scan of a 
     "cpp": partial(scan_c, "cpp"),
     "go": scan_go,
     "php": scan_php,
+    "ruby": scan_ruby,
 }
 _ONCE_PER_FILE = (SkipReason.DEADLINE, SkipReason.TOO_DEEP)
 # Lowered under test folders, like secrets (rules.py): there they are usually test data.

@@ -1,5 +1,5 @@
 """String-literal network rules (literals.py): clear-text addresses in string literals of the
-seven languages with pattern rules. All code here is synthetic and is only parsed, never run;
+languages with pattern rules. All code here is synthetic and is only parsed, never run;
 the host names are made up (acme-corp.io)."""
 
 import io
@@ -18,9 +18,9 @@ from tervon.engines.codebase.rules import RULES
 from tervon.intake.types import InputType
 from tervon.verdict import verdict
 
-LANGUAGES = ("python", "javascript", "typescript", "java", "c", "cpp", "go", "php")
+LANGUAGES = ("python", "javascript", "typescript", "java", "c", "cpp", "go", "php", "ruby")
 EXT = {"python": "py", "javascript": "js", "typescript": "ts", "java": "java", "c": "c"}
-EXT |= {"cpp": "cpp", "go": "go", "php": "php"}
+EXT |= {"cpp": "cpp", "go": "go", "php": "php", "ruby": "rb"}
 
 
 def _tree(language: str, data: bytes) -> tree_sitter.Tree:
@@ -40,6 +40,7 @@ def _wrap(language: str, value: str) -> str:
         "cpp": f"int x;\nauto url = {value};\n",
         "go": f"package main\nvar url = {value}\n",
         "php": f"<?php\n$url = {value};\n",
+        "ruby": f"x = 1\nurl = {value}\n",
     }[language]
 
 
@@ -49,14 +50,14 @@ def _hits(language: str, source: str, budget: Budget | None = None) -> list[tupl
     return [(h.rule_id, h.line) for h in found]
 
 
-def test_string_nodes_cover_the_eight_languages() -> None:
+def test_string_nodes_cover_the_nine_languages() -> None:
     assert set(STRING_NODES) == set(LANGUAGES)
     assert _hits("php", "<?php echo 'ftp://files.acme-corp.io';") == [("net.cleartext_url", 1)]
     # HTML around the PHP blocks is page text, not a string literal.
     assert _hits("php", "<a href='ftp://files.acme-corp.io'>x</a><?php echo 1; ?>\n") == []
 
 
-@pytest.mark.parametrize("language", ["python", "javascript", "java", "c", "go", "php"])
+@pytest.mark.parametrize("language", ["python", "javascript", "java", "c", "go", "php", "ruby"])
 @pytest.mark.parametrize(
     "value", ['"ftp://files.acme-corp.io/pub/data.csv"', '"telnet://router.acme-corp.io:23"']
 )
@@ -135,6 +136,7 @@ def test_not_network_literals_do_not_fire(language: str) -> None:
 
 def test_urls_built_from_parts_do_not_fire() -> None:
     assert _hits("python", 'u = "http://" + host\nv = f"http://{host}/x"\n') == []
+    assert _hits("ruby", 'u = "ftp://#{host}/x"\nv = "http://" + host\n') == []
     assert _hits("javascript", "const u = `http://${host}/x`;\nconst v = `http://a.${d}`;\n") == []
     assert _hits("go", 'package main\nvar u = "http://" + host\n') == []
 
@@ -162,6 +164,7 @@ COMMENT = {
     "cpp": "// ftp://files.acme-corp.io\n/* http://acme-corp.io 10.1.2.3 */\nint x;\n",
     "go": "package main\n// ftp://files.acme-corp.io http://acme-corp.io 10.1.2.3\n",
     "php": "<?php\n// ftp://files.acme-corp.io\n/* http://acme-corp.io */\n# 10.1.2.3\n",
+    "ruby": "# ftp://files.acme-corp.io\n=begin\nhttp://acme-corp.io 10.1.2.3\n=end\nx = 1\n",
 }
 
 

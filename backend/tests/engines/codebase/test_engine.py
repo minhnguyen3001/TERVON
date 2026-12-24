@@ -350,7 +350,7 @@ def _worst_case_repository() -> bytes:
     unit = b"var a=[1,2,3].map(function(x){return x*2});"
     files = {"repo/web/dense.js": unit * (MB // len(unit))}
     ext = {"python": "py", "javascript": "js", "typescript": "ts", "java": "java", "c": "c"}
-    ext |= {"cpp": "cpp", "go": "go", "php": "php"}
+    ext |= {"cpp": "cpp", "go": "go", "php": "php", "ruby": "rb"}
     languages = sorted(ext)
     files["repo/src/hostile.java"] = HOSTILE["X.java"]
     for i in range(998):
@@ -1122,6 +1122,125 @@ def test_php_match_heavy_files_in_strict_child() -> None:
     )
     assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 18
     for rule_id in ("php.eval", "php.shell_exec", "php.insecure_random"):
+        assert rule_id in stats["findings"], rule_id
+    for reason in ("rule_cap", "too_deep"):
+        assert reason in truncated, reason
+    assert "deadline" not in truncated
+
+
+_RUBY_UNIT = b"""# Safe-shaped code that names every rule's trigger words: no 0.0.0.0, [::], '::'
+# or "::" listen address, no interpolation in backticks or %x, no ACCESS-CONTROL- origin set to any
+# with REDENTIALS, no MD5, SHA1, md5 or sha1 digest and no VERIFY_NONE.
+class Handler
+  def handle(params, conn, http, key, token)
+    v = eval('1 + 1')
+    params.instance_eval { @name }
+    ok = system('ls', '-l', params[:dir])
+    pid = Process.spawn('make', params[:target])
+    out, st = Open3.capture2('git', 'log', params[:ref])
+    io = IO.popen(['grep', params[:q], 'log.txt'])
+    up = `uptime` + %x(date)
+    copy = Marshal.load(Marshal.dump(params))
+    cfg = YAML.safe_load(params[:y]) || Psych.load('a: 1')
+    users = User.where('name = ?', params[:name]).where.not(role: 'x').order(created_at: :desc)
+    users = users.group(:role).having('count(*) > ?', 1).joins(:posts).from('users')
+    ids = users.select(:id).pluck(:id) + [User.find_by(email: params[:e]), User.exists?(1)]
+    User.where(id: ids).update_all(seen: true) && User.where(id: 0).delete_all
+    rows = conn.exec_query('SELECT 1') + conn.query('SELECT 2') + [Arel.sql('id ASC')]
+    http.verify_mode = OpenSSL::SSL::VERIFY_PEER
+    c = Faraday.new(params[:url], ssl: { verify: true })
+    h = Digest::SHA256.hexdigest(params[:body]) + OpenSSL::Digest.new('sha256').to_s
+    origins 'https://a.example'
+    headers['Access-Control-Allow-Origin'] = ORIGIN
+    response.set_header('Access-Control-Allow-Credentials', 'true')
+    cookies[:sid] = { value: token, secure: true, httponly: true }
+    ctx = OpenSSL::SSL::SSLContext.new
+    ctx.min_version = OpenSSL::SSL::TLS1_2_VERSION
+    cipher = OpenSSL::Cipher.new('aes-256-gcm')
+    set :bind, '127.0.0.1'
+    server = TCPServer.new('127.0.0.1', 8080)
+    payload = JWT.decode(token, key, true, algorithm: 'HS256')
+    [v, ok, pid, out, st, io, up, copy, cfg, ids, rows, c, h, ctx, cipher, server, payload]
+  end
+end
+"""
+
+
+def _ruby_heavy_repository() -> bytes:
+    # 1000 Ruby files of about 49 KB, each naming every rule's trigger words (so no rule is
+    # skipped by its word filter) in safe-shaped code, plus one eval call.
+    body = _RUBY_UNIT * (49_000 // len(_RUBY_UNIT)) + b"eval(code)\n"
+    files = {f"repo/app/m{i:03d}.rb": body for i in range(1000)}
+    assert 45 * MB < sum(len(d) for d in files.values()) <= 50 * MB
+    return _zip(files)
+
+
+def test_ruby_heavy_unit_is_safe_shaped() -> None:
+    from tervon.engines.codebase.lang_ruby import RULES as RUBY_RULES
+    from tervon.engines.codebase.lang_ruby import scan as scan_ruby
+    from tervon.engines.codebase.parsers import parse
+
+    tree = parse("ruby", _RUBY_UNIT)
+    assert not tree.root_node.has_error
+    assert scan_ruby(tree, _RUBY_UNIT, Budget(60)) == []
+    assert all(w.encode() in _RUBY_UNIT for rule in RUBY_RULES for w in rule.words)
+
+
+@linux_only
+def test_ruby_heavy_repository_in_strict_child() -> None:
+    data = _ruby_heavy_repository()
+    t0 = time.perf_counter()
+    result = run_isolated(
+        "t_codebase_measured", _item(data), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    seconds = time.perf_counter() - t0
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, Ruby-heavy repository: "
+        f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
+        f"peak RSS {stats['rss_peak'] / MB:.1f} MB, truncated: {truncated}"
+    )
+    assert seconds < 30 and stats["rss_peak"] < 512 * MB
+    assert "rb.eval" in stats["findings"]  # the one vulnerable line of the files read
+    # 1000 hits, 300 listed: finding_cap 700. On a slow or loaded machine the deadline may cut
+    # files (counted), so fewer hits and a smaller cap (or none).
+    if "deadline" not in truncated:
+        assert truncated == "Skipped: finding_cap 700"
+    else:
+        assert re.fullmatch(r"Skipped: deadline \d+(, finding_cap \d+)?", truncated)
+
+
+@linux_only
+def test_ruby_match_heavy_files_in_strict_child() -> None:
+    # Files of about 1 MB that make many query matches, long argument and pair lists, nested
+    # walks, ancestor searches or deep trees for the Ruby rules, each holding the trigger word.
+    n = 990_000
+    inner = b"'a' + " * (n // 12) + b"'a'"
+    for _ in range(1_000):
+        inner = b"`#{" + inner + b"}`"
+    repo = {
+        "eval.rb": b"eval(c)\n" * (n // 8),
+        "comments.rb": b"system(" + b"\n# c" * (n // 4) + b'\n"ls #{d}")\n',
+        "args.rb": b'system("ls #{d}", ' + b"a, " * (n // 3) + b"a)\n",
+        "pairs.rb": b"JWT.decode(t, k, true, {" + b"a: 1, " * (n // 6) + b"})\n",
+        "nested.rb": inner + b"\n",
+        "cookies.rb": b"cookies[:a] = { secure: false }\n" * (n // 32),
+        "flags.rb": b"x = { secure: false }\n" * (n // 22),
+        "deep.rb": b"x = " + b"[" * 70_000 + b"eval(c)" + b"]" * 70_000 + b"\n",
+    }
+    assert all(len(d) <= MB for d in repo.values())
+    result = run_isolated(
+        "t_codebase_measured", _item(_zip(repo)), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, Ruby match-heavy files: "
+        f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB, {truncated}"
+    )
+    assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 18
+    for rule_id in ("rb.eval", "rb.shell_interpolation", "rb.cookie_insecure"):
         assert rule_id in stats["findings"], rule_id
     for reason in ("rule_cap", "too_deep"):
         assert reason in truncated, reason

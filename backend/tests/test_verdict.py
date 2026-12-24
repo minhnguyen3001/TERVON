@@ -125,18 +125,18 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
         "from settings, and whether an address is reachable",
         "Whether the files are malware (any zip holding a source file is checked as code)",
         "Code security rules for languages other than Python, JavaScript, TypeScript, Java, C, "
-        "C++, Go and PHP",
-        "Code in .tsx, .vue, .svelte and .phtml files and in scripts inside HTML files",
+        "C++, Go, PHP and Ruby",
+        "Code in .tsx, .vue, .svelte, .phtml and ERB (.erb) files and in scripts inside HTML files",
         "Values followed across lines, functions or files",
-        "Renamed or indirect calls, star, relative, Java static and Go dot imports, and PHP "
-        "use function lines",
+        "Renamed or indirect calls (such as Ruby's send), star, relative, Java static and Go "
+        "dot imports, PHP use function lines and Ruby include lines",
         "C and C++ macros (not expanded) and calls through function pointers",
         "Cookie, cross-origin, TLS, token and listen settings left at a library's default or "
         "set outside the code (only values written out in the call, object or annotation are "
         "read)",
-        "Random numbers used as secrets and SQL built from strings in C and C++, and "
-        "deserialising of untrusted data in JavaScript, TypeScript, Go, C and C++, and JSON "
-        "Web Token checks in PHP (no rule for these yet)",
+        "Random numbers used as secrets in C, C++ and Ruby, SQL built from strings in C and "
+        "C++, deserialising of untrusted data in JavaScript, TypeScript, Go, C and C++, and "
+        "JSON Web Token checks in PHP (no rule for these yet)",
     )
     assert not any("Phishing" in line or "Threat-feed" in line for line in lines)
     skipped = did_not_check("repository", skipped=True)

@@ -113,6 +113,49 @@ def named_items(node: Node | None, budget: Budget) -> list[Node]:
     return out
 
 
+FILE_STEPS = 50_000  # tree nodes one file's checks may look at; the rest counted as rule_cap
+
+
+class FileSteps:
+    """One file's checks: its budget, tree root and the tree nodes they may still look at."""
+
+    def __init__(self, root: Node, source: bytes, budget: Budget) -> None:
+        self.root, self.source, self.budget = root, source, budget
+        self.steps = FILE_STEPS
+
+    def step(self) -> bool:
+        """Takes one node from the file's allowance; False (counted once per check) past it."""
+        if self.steps == 0:
+            self.budget.skip(SkipReason.RULE_CAP)
+            return False
+        self.steps -= 1
+        return True
+
+
+def holds(
+    f: FileSteps,
+    node: Node | None,
+    test: Callable[[Node], bool],
+    skip: frozenset[str] = frozenset(),
+) -> bool | None:
+    """Whether a node in the subtree passes `test`, in one cursor walk (not entering nodes of
+    the `skip` types); None past the file's allowance (counted)."""
+    if node is None:
+        return False
+    cursor = node.walk()
+    while True:
+        if not f.step():
+            return None
+        current = cursor.node
+        if current is not None and test(current):
+            return True
+        if (current is None or current.type not in skip) and cursor.goto_first_child():
+            continue
+        while not cursor.goto_next_sibling():
+            if not cursor.goto_parent():
+                return False
+
+
 def kind_exempt(
     cache: dict[tuple[int, int], int], kind: Callable[[Node, bytes], int], want: int
 ) -> Exempt:

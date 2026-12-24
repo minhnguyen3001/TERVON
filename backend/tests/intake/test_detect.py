@@ -120,6 +120,11 @@ def test_php_suffix_typed_repository() -> None:
     assert detect_input_type("site.zip", make_zip(["views/a.phtml"])) is InputType.FILE
 
 
+def test_ruby_suffix_typed_repository() -> None:
+    assert detect_input_type("app.zip", make_zip(["app/models/user.rb"])) is InputType.REPOSITORY
+    assert detect_input_type("app.zip", make_zip(["views/a.html.erb"])) is InputType.FILE
+
+
 def test_zip_of_text_and_images_only_is_file() -> None:
     data = make_zip(["a.txt", "img/logo.png", "page.tsx", "docs/readme.md"])
     assert detect_input_type("a.zip", data) is InputType.FILE

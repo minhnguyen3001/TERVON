@@ -48,15 +48,15 @@ _CODE_DID_NOT_CHECK = (
     "settings, and whether an address is reachable",
     "Whether the files are malware (any zip holding a source file is checked as code)",
     "Code security rules for languages other than Python, JavaScript, TypeScript, Java, C, C++, "
-    "Go and PHP",
-    "Code in .tsx, .vue, .svelte and .phtml files and in scripts inside HTML files",
+    "Go, PHP and Ruby",
+    "Code in .tsx, .vue, .svelte, .phtml and ERB (.erb) files and in scripts inside HTML files",
     "Values followed across lines, functions or files",
-    "Renamed or indirect calls, star, relative, Java static and Go dot imports, and PHP use "
-    "function lines",
+    "Renamed or indirect calls (such as Ruby's send), star, relative, Java static and Go dot "
+    "imports, PHP use function lines and Ruby include lines",
     "C and C++ macros (not expanded) and calls through function pointers",
     "Cookie, cross-origin, TLS, token and listen settings left at a library's default or set "
     "outside the code (only values written out in the call, object or annotation are read)",
-    "Random numbers used as secrets and SQL built from strings in C and C++, and "
+    "Random numbers used as secrets in C, C++ and Ruby, SQL built from strings in C and C++, "
     "deserialising of untrusted data in JavaScript, TypeScript, Go, C and C++, and JSON Web "
     "Token checks in PHP (no rule for these yet)",
 )
@@ -72,7 +72,8 @@ def verdict(
     """From (engine, severity) pairs. The indicator inventory only lists, it never judges.
 
     `nothing_analysed`: the repository has a code.nothing_analysed finding, that is, no file in
-    a language TERVON parses (Python, JavaScript, TypeScript, Java, C, C++, Go, PHP) was parsed.
+    a language TERVON parses (Python, JavaScript, TypeScript, Java, C, C++, Go, PHP, Ruby) was
+    parsed.
     Secrets are scanned in every text file and manifests are read either way, so a secret or
     any other finding above INFO still gives "findings" or "review"; only a result that would
     otherwise be "no_rule_matched" becomes "nothing_analysed", never "No rule matched" alone.
