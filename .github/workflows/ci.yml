@@ -149,3 +149,31 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose down -v
+
+  vscode-e2e:
+    needs: [vscode]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Allow unprivileged user namespaces (the worker's engine isolation needs them)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Throwaway secrets for this run
+        run: |
+          umask 077
+          printf 'POSTGRES_PASSWORD=%s\nTERVON_SERVER_SECRET=%s\n' \
+            "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+      - run: docker compose up --build -d --wait --wait-timeout 300
+      - run: npm ci && npm run build
+        working-directory: apps/vscode
+      - name: Real VS Code 1.150.0 under Xvfb (downloaded from Microsoft's update server)
+        run: npm ci && xvfb-run -a npm run e2e
+        working-directory: apps/vscode/e2e
+      - name: Stack logs (no uploaded content is ever logged)
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

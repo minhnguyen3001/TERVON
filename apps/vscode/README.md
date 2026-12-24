@@ -75,3 +75,36 @@ own server. Not in the VS Code Marketplace.
 The unit tests run without VS Code: `vscode` is replaced by a small stub
 (`src/test/vscode.ts`) and `fetch` by a stub server. The zip tests read the archive with Python's
 `zipfile` (the backend's reader), so `python3` must be on the `PATH`.
+
+## End-to-end tests in a real VS Code
+
+`e2e/` runs the built extension in a real VS Code against a running TERVON stack. It downloads
+VS Code 1.150.0 (an exact version, so runs are reproducible) from Microsoft's update server into
+`e2e/.vscode-test/` (git-ignored); nothing else is fetched. The workspace is synthetic: a
+temporary folder with one `eval` line and the fake AWS documentation key the samples use.
+
+```sh
+# in the repository root: a stack with throwaway secrets
+umask 077; printf 'POSTGRES_PASSWORD=%s\nTERVON_SERVER_SECRET=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > /tmp/tervon-e2e.env
+docker compose -p tervon-e2e --env-file /tmp/tervon-e2e.env up --build -d --wait
+cd apps/vscode && npm ci && npm run build
+cd e2e && npm ci && npm run e2e          # on Linux without a display: xvfb-run -a npm run e2e
+docker compose -p tervon-e2e down -v && rm /tmp/tervon-e2e.env   # removes only this project's data
+```
+
+`TERVON_E2E_ORIGIN` points the tests at another stack (default `http://localhost:3000`). The
+tests:
+
+- `test_cancel_at_preview_sends_nothing`: the extension is not active before the command; the
+  command activates it and shows the preview with the exact count, size, server and "Do not send
+  private code" and both file paths; on cancel, the request log is empty.
+- `test_command_uploads_workspace_and_shows_diagnostics`: on Send, the Problems panel gets
+  `py.eval_exec` on `jobs.py` line 5 and `secret.aws_access_key` on `config.py` line 2, as errors.
+- `test_secret_masked_in_diagnostics`: no diagnostic (message, code, related information) and no
+  notification holds the key.
+
+The request log is a small counting proxy inside the test: `tervon.serverUrl` is set to it, and
+it forwards to the stack. VS Code refuses to show dialogs in a test run, so the test replaces
+`vscode.window.showWarningMessage` (and the other message functions) in the test only and
+answers Send or cancel; the extension has no test switch. Each run starts at most one demo
+session (the server allows 10 an hour per client).

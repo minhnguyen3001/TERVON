@@ -127,6 +127,8 @@ uv run --project backend python scripts/eval_codebase.py
 python3 scripts/smoke_test.py
 # VS Code extension (unit tests use a stub of the vscode module; needs python3)
 cd apps/vscode && npm ci && npm run lint && npm run typecheck && npm test && npm run build
+# VS Code extension in a real VS Code 1.150.0, against the running stack (see apps/vscode/README.md)
+cd apps/vscode && npm run build && cd e2e && npm ci && npm run e2e
 # Chrome plug-in in a real Chromium, against the running stack (see apps/extension/README.md)
 cd apps/extension/e2e && npm ci && npx playwright install chromium && npm run e2e
 ```
