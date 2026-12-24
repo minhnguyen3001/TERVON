@@ -48,11 +48,19 @@
     "synthetic": true
   },
   {
-    "id": "fake-repository",
-    "title": "Tiny repository with a fake credential",
-    "description": "A synthetic zip of three small files with a hard-coded credential that is fake and obviously invalid.",
+    "id": "repo-vulnerable",
+    "title": "Repository with fake vulnerable code",
+    "description": "A synthetic zip of small files: hard-coded credentials that are fake and obviously invalid, and one deliberately vulnerable line each in Python, JavaScript, Java, C and Go. None of it is real code.",
     "input_type": "repository",
-    "filename": "repo.zip",
+    "filename": "repo-vulnerable.zip",
+    "synthetic": true
+  },
+  {
+    "id": "repo-clean",
+    "title": "Small ordinary repository",
+    "description": "A synthetic zip of one small Python file and a requirements.txt naming an invented package. No code rule should match it.",
+    "input_type": "repository",
+    "filename": "repo-clean.zip",
     "synthetic": true
   },
   {

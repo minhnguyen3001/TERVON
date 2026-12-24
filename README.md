@@ -161,7 +161,10 @@ cannot prove something is safe.", and `did_not_check` always lists what was not 
 
 All samples are synthetic: they were written or generated for demonstration and contain no
 real people, hosts, credentials or traffic. Every sample is labelled "Synthetic sample" in the
-dashboard and `synthetic: true` in the API.
+dashboard and `synthetic: true` in the API. The `repo-vulnerable` sample holds fake, obviously
+invalid credentials and one deliberately vulnerable line each in Python, JavaScript, Java, C and
+Go, every file marked as a synthetic sample; `repo-clean` is a small ordinary repository that
+gives "No rule matched". The smoke test checks both.
 
 ## Licence
 

@@ -112,7 +112,11 @@ _URLS = (
     "https://promo-prize.example.test/claim?id=0000\n"
 )
 
-_REPO = {
+_SYN = "SYNTHETIC SAMPLE: a deliberately vulnerable line for demonstration. Not real code."
+# Every vulnerable line and credential below is fake, and written without dotted names
+# the indicator inventory would list as domains; each hits one rule in
+# engines/codebase/rules.py. No file sits in a test/docs folder, so each keeps full severity.
+_REPO_VULNERABLE = {
     "requirements.txt": "# SYNTHETIC SAMPLE repository\nexample-package==0.0.0\n",
     "app.py": (
         '"""SYNTHETIC SAMPLE: a tiny fake app. Not real code."""\n'
@@ -127,6 +131,30 @@ _REPO = {
         'CLOUD_ACCESS_KEY = "AKIAIOSFODNN7EXAMPLE-NOT-REAL"\n'
         'DB_PASSWORD = "not-a-real-password"\n'
         'API_URL = "http://api.example.test/v1"\n'
+    ),
+    "jobs.py": f'"""{_SYN}"""\n\n\ndef run(expression):\n    return eval(expression)\n',
+    "render.js": f"// {_SYN}\nfunction render(userInput) {{\n  return eval(userInput);\n}}\n",
+    "Runner.java": (
+        f"// {_SYN}\nclass Runner {{\n  Object load(InputStream in) throws Exception {{\n"
+        "    return new ObjectInputStream(in).readObject();\n  }\n}\n"
+    ),
+    "readline.c": (
+        f"/* {_SYN} */\n#include <stdio.h>\n\nvoid read_name(char *buf) {{\n    gets(buf);\n}}\n"
+    ),
+    "fetch.go": (
+        f'// {_SYN}\npackage fetch\n\nimport "crypto/tls"\n\nfunc config() *tls.Config {{\n'
+        "\treturn &tls.Config{InsecureSkipVerify: true}\n}\n"
+    ),
+}
+
+_REPO_CLEAN = {
+    "requirements.txt": "# SYNTHETIC SAMPLE repository\nexample-package==0.0.0\n",
+    "hello.py": (
+        '"""SYNTHETIC SAMPLE: a tiny clean app for demonstration. Not real code."""\n'
+        "\n"
+        "\n"
+        "def greet(name):\n"
+        '    return "Hello, " + name\n'
     ),
 }
 
@@ -164,10 +192,10 @@ def _pcap() -> bytes:
     )
 
 
-def _zip() -> bytes:
+def _zip(files: dict[str, str]) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:  # stored, not deflated: no zlib-version dependence
-        for name, text in _REPO.items():
+        for name, text in files.items():
             info = zipfile.ZipInfo(name, date_time=(2024, 1, 1, 0, 0, 0))
             info.external_attr = 0o100644 << 16
             zf.writestr(info, text)
@@ -183,7 +211,8 @@ def build_all() -> dict[str, bytes]:
         "login-form.eml": _LOGIN_FORM_EML.encode(),
         "clean.eml": _CLEAN_EML.encode(),
         "urls.txt": _URLS.encode(),
-        "repo.zip": _zip(),
+        "repo-vulnerable.zip": _zip(_REPO_VULNERABLE),
+        "repo-clean.zip": _zip(_REPO_CLEAN),
         "capture.pcap": _pcap(),
     }
 

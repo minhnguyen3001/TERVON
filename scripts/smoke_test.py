@@ -234,6 +234,17 @@ def read_events(s: Smoke, analysis_id: str) -> tuple[int, dict[str, Any]]:
     raise SmokeFailure("event stream closed without an end event")
 
 
+# repo-vulnerable: one secret and one vulnerable line per language, each with file and line.
+REPO_VULNERABLE_RULES = {
+    "secret.aws_access_key",
+    "py.eval_exec",
+    "js.eval",
+    "java.object_input_stream",
+    "c.gets",
+    "go.tls_insecure_skip_verify",
+}
+
+
 def analyze_samples(s: Smoke) -> str:
     samples = s.json_call("GET", "/api/v1/samples")
     check(len(samples) > 0, "no samples listed")
@@ -262,13 +273,20 @@ def analyze_samples(s: Smoke) -> str:
         )
         # The phishing engine must really run: every email or URL sample but the clean one has
         # a phishing finding, and the clean one gets the "no rule matched" verdict.
-        if sample["id"] == "clean-email":
-            check(a["verdict"] == "no_rule_matched", f"clean-email verdict {a['verdict']}")
+        if sample["id"] in ("clean-email", "repo-clean"):
+            check(a["verdict"] == "no_rule_matched", f"{sample['id']} verdict {a['verdict']}")
         elif a["input_type"] in ("email", "url"):
             check("phishing" in engines, f"no phishing finding for sample {sample['id']}")
         elif a["input_type"] == "repository":  # the codebase engine must really run too
             rules = {f["rule_id"] for f in a["findings"] if f["engine"] == "codebase"}
-            check("secret.aws_access_key" in rules, f"no secret finding for {sample['id']}")
+            missing = REPO_VULNERABLE_RULES - rules
+            check(not missing, f"{sample['id']} is missing {sorted(missing)}")
+            located = {
+                f["rule_id"]
+                for f in a["findings"]
+                if f["engine"] == "codebase" and f["file_path"] and f["line_start"]
+            }
+            check(REPO_VULNERABLE_RULES <= located, f"a {sample['id']} finding has no file or line")
             # Its requirements.txt is inventoried: the summary and one package indicator.
             check("code.dependencies" in rules, f"no dependency summary for {sample['id']}")
             kinds = {i["kind"] for i in a["indicators"]}

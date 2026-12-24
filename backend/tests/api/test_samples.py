@@ -11,12 +11,15 @@ from sqlalchemy.orm import Session
 from tervon.core.security import hash_password
 from tervon.db.models import Analysis, AnalysisPayload, User
 from tervon.engines import register_builtin_engines
+from tervon.engines.base import AnalysisInput, FindingData, Severity
+from tervon.engines.codebase import CodebaseEngine
+from tervon.engines.codebase.rules import RULES
 from tervon.intake.archives import read_zip_safely
 from tervon.intake.detect import detect_input_type
 from tervon.intake.indicators import IndicatorKind, extract_indicators
 from tervon.intake.types import InputType
 from tervon.samples import build_samples, catalog
-from tervon.verdict import NO_RULE_MATCHED
+from tervon.verdict import NO_RULE_MATCHED, verdict
 from tervon.workers.queue import claim_next
 from tervon.workers.runner import process, run_direct
 
@@ -47,7 +50,7 @@ def _count(db: Session, model: type[Any]) -> int:
 
 def test_manifest_entries_all_marked_synthetic() -> None:
     samples = catalog.load_samples()
-    assert len(samples) == 8
+    assert len(samples) == 9
     for s in samples.values():
         assert s.synthetic is True
         assert "synthetic" in s.description.lower()
@@ -72,11 +75,56 @@ def test_regenerated_bytes_identical() -> None:
 
 
 def test_zip_sample_passes_the_safe_reader() -> None:
-    repo = next(s for s in catalog.load_samples().values() if s.input_type == "repository")
+    repo = catalog.load_samples()["repo-vulnerable"]
     members = read_zip_safely(repo.data, 100, 1_000_000)
     assert any(b"EXAMPLE-NOT-REAL" in m for m in members.values())
     assert any(b"CLOUD_ACCESS_KEY" in m for m in members.values())
     assert not any(b"AWS_SECRET_KEY" in m for m in members.values())
+
+
+def _codebase_findings(sample_id: str) -> list[FindingData]:
+    sample = catalog.load_samples()[sample_id]
+    item = AnalysisInput(InputType.REPOSITORY, sample.filename, sample.data, ())
+    return list(CodebaseEngine().analyze(item).findings)
+
+
+# One vulnerable line per language plus the secrets, each at full severity (no test folder).
+_VULNERABLE_HITS = {
+    ("secret.aws_access_key", "config.py", 2),
+    ("secret.generic_assignment", "config.py", 3),
+    ("py.eval_exec", "jobs.py", 5),
+    ("js.eval", "render.js", 3),
+    ("java.object_input_stream", "Runner.java", 4),
+    ("c.gets", "readline.c", 5),
+    ("go.tls_insecure_skip_verify", "fetch.go", 7),
+}
+
+
+def test_repo_vulnerable_hits_each_language_and_a_secret_through_the_engine() -> None:
+    found = {
+        (f.rule_id, f.file_path, f.line_start)
+        for f in _codebase_findings("repo-vulnerable")
+        if f.file_path
+    }
+    assert found == _VULNERABLE_HITS
+    assert all(rule_id in RULES for rule_id, _, _ in found)
+
+
+def test_repo_clean_has_only_summaries_and_verdict_no_rule_matched() -> None:
+    findings = _codebase_findings("repo-clean")
+    assert {f.rule_id for f in findings} == {"code.inventory", "code.dependencies"}
+    assert all(f.severity == Severity.INFO for f in findings)
+    pairs = [("codebase", f.severity.value) for f in findings]
+    assert verdict(pairs, InputType.REPOSITORY) == "no_rule_matched"
+
+
+def test_repository_samples_are_small_and_marked_synthetic() -> None:
+    for sample_id in ("repo-vulnerable", "repo-clean"):
+        members = read_zip_safely(catalog.load_samples()[sample_id].data, 100, 1_000_000)
+        assert 0 < len(members) <= 10, sample_id
+        for name, text in members.items():
+            assert b"SYNTHETIC SAMPLE" in text, (sample_id, name)
+            assert not {"test", "tests", "fixtures", "examples", "docs"} & set(name.split("/"))
 
 
 def _allowed_host(host: str) -> bool:
@@ -145,7 +193,7 @@ def test_list_samples(owner: TestClient) -> None:
     r = owner.get(URL)
     assert r.status_code == 200
     items = r.json()
-    assert len(items) == 8
+    assert len(items) == 9
     for item in items:
         assert set(item) == {"id", "title", "description", "input_type", "synthetic"}
         assert item["synthetic"] is True
@@ -227,20 +275,24 @@ def test_clean_sample_has_no_phishing_findings_and_verdict_no_rule_matched(
     assert done["did_not_check"]
 
 
-def test_repository_sample_finds_its_synthetic_secrets(
+def test_repository_sample_finds_its_synthetic_secrets_and_code(
     owner: TestClient, db_engine: Engine
 ) -> None:
-    done = _analyze(owner, db_engine, "fake-repository")
-    found = {
-        (f["rule_id"], f["file_path"], f["line_start"], f["evidence"])
-        for f in done["findings"]
-        if f["engine"] == "codebase" and f["file_path"]
-    }
-    assert found == {
-        ("secret.aws_access_key", "config.py", 2, "AKIA... (20 chars)"),
-        ("secret.generic_assignment", "config.py", 3, "not-... (19 chars)"),
-    }
+    done = _analyze(owner, db_engine, "repo-vulnerable")
+    codebase = [f for f in done["findings"] if f["engine"] == "codebase" and f["file_path"]]
+    assert {(f["rule_id"], f["file_path"], f["line_start"]) for f in codebase} == _VULNERABLE_HITS
+    evidence = {f["rule_id"]: f["evidence"] for f in codebase}
+    assert evidence["secret.aws_access_key"] == "AKIA... (20 chars)"
+    assert evidence["secret.generic_assignment"] == "not-... (19 chars)"
     assert done["verdict"] == "findings"
+
+
+def test_clean_repository_sample_verdict_no_rule_matched(
+    owner: TestClient, db_engine: Engine
+) -> None:
+    done = _analyze(owner, db_engine, "repo-clean")
+    assert done["verdict"] == "no_rule_matched"
+    assert NO_RULE_MATCHED in done["verdict_summary"]
 
 
 def test_viewer_cannot_analyze_a_sample(client: TestClient, db: Session) -> None:
