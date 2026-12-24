@@ -43,6 +43,7 @@ STRING_NODES: dict[str, frozenset[str]] = {
     "c": frozenset({"string_literal"}),
     "cpp": frozenset({"string_literal", "raw_string_literal"}),
     "go": frozenset({"interpreted_string_literal", "raw_string_literal"}),
+    "php": frozenset({"string", "encapsed_string"}),
 }
 MAX_STRING = 2048  # bytes of a literal, quotes included
 

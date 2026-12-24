@@ -213,3 +213,15 @@ def test_a_match_just_under_max_depth_is_found_and_just_over_is_counted() -> Non
 
     assert scan_nested(MAX_DEPTH - 10) == (["py.eval_exec"], {})  # the call is 59,994 deep
     assert scan_nested(MAX_DEPTH + 5) == ([], {"too_deep": 1})  # lost, and counted
+
+
+def test_rules_sharing_a_query_take_only_their_names() -> None:
+    # One pattern in the walk for both rules; each takes the calls named in its `names`, and
+    # the other rule's matches are neither examined nor counted against its caps.
+    query = '(call function: (identifier) @n (#any-of? @n "x" "y")) @hit'
+    x = PatternRule("py.eval_exec", "python", query, names=frozenset({"x"}))
+    y = PatternRule("py.os_system", "python", query, names=frozenset({"y"}))
+    budget = Budget(60)
+    out = _run(b"y()\n" * 2_000 + b"x()\n", [x, y], budget)
+    assert out[0] == ("py.os_system", 1, "y()") and out[-1] == ("py.eval_exec", 2_001, "x()")
+    assert len(out) == 21 and budget.skipped == {"rule_cap": 1_980}

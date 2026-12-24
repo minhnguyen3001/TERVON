@@ -20,6 +20,7 @@ class FileKind(StrEnum):
     C = "source:c"
     CPP = "source:cpp"
     GO = "source:go"
+    PHP = "source:php"
     MANIFEST = "manifest"
     BINARY = "binary"
     VENDOR = "vendor"

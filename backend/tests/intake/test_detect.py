@@ -115,6 +115,11 @@ def test_zip_of_loose_source_files_is_repository(name: str) -> None:
     assert detect_input_type("ws.zip", make_zip(["notes.txt", name])) is InputType.REPOSITORY
 
 
+def test_php_suffix_typed_repository() -> None:
+    assert detect_input_type("site.zip", make_zip(["public/index.php"])) is InputType.REPOSITORY
+    assert detect_input_type("site.zip", make_zip(["views/a.phtml"])) is InputType.FILE
+
+
 def test_zip_of_text_and_images_only_is_file() -> None:
     data = make_zip(["a.txt", "img/logo.png", "page.tsx", "docs/readme.md"])
     assert detect_input_type("a.zip", data) is InputType.FILE

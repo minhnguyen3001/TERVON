@@ -18,9 +18,9 @@ from tervon.engines.codebase.rules import RULES
 from tervon.intake.types import InputType
 from tervon.verdict import verdict
 
-LANGUAGES = ("python", "javascript", "typescript", "java", "c", "cpp", "go")
+LANGUAGES = ("python", "javascript", "typescript", "java", "c", "cpp", "go", "php")
 EXT = {"python": "py", "javascript": "js", "typescript": "ts", "java": "java", "c": "c"}
-EXT |= {"cpp": "cpp", "go": "go"}
+EXT |= {"cpp": "cpp", "go": "go", "php": "php"}
 
 
 def _tree(language: str, data: bytes) -> tree_sitter.Tree:
@@ -39,6 +39,7 @@ def _wrap(language: str, value: str) -> str:
         "c": f"int x;\nconst char *url = {value};\n",
         "cpp": f"int x;\nauto url = {value};\n",
         "go": f"package main\nvar url = {value}\n",
+        "php": f"<?php\n$url = {value};\n",
     }[language]
 
 
@@ -48,12 +49,14 @@ def _hits(language: str, source: str, budget: Budget | None = None) -> list[tupl
     return [(h.rule_id, h.line) for h in found]
 
 
-def test_string_nodes_cover_the_seven_languages() -> None:
+def test_string_nodes_cover_the_eight_languages() -> None:
     assert set(STRING_NODES) == set(LANGUAGES)
-    assert _hits("php", "<?php echo 'ftp://files.acme-corp.io';") == []  # no entry yet: no scan
+    assert _hits("php", "<?php echo 'ftp://files.acme-corp.io';") == [("net.cleartext_url", 1)]
+    # HTML around the PHP blocks is page text, not a string literal.
+    assert _hits("php", "<a href='ftp://files.acme-corp.io'>x</a><?php echo 1; ?>\n") == []
 
 
-@pytest.mark.parametrize("language", ["python", "javascript", "java", "c", "go"])
+@pytest.mark.parametrize("language", ["python", "javascript", "java", "c", "go", "php"])
 @pytest.mark.parametrize(
     "value", ['"ftp://files.acme-corp.io/pub/data.csv"', '"telnet://router.acme-corp.io:23"']
 )
@@ -158,6 +161,7 @@ COMMENT = {
     "c": "// ftp://files.acme-corp.io\n/* http://acme-corp.io 10.1.2.3 */\nint x;\n",
     "cpp": "// ftp://files.acme-corp.io\n/* http://acme-corp.io 10.1.2.3 */\nint x;\n",
     "go": "package main\n// ftp://files.acme-corp.io http://acme-corp.io 10.1.2.3\n",
+    "php": "<?php\n// ftp://files.acme-corp.io\n/* http://acme-corp.io */\n# 10.1.2.3\n",
 }
 
 

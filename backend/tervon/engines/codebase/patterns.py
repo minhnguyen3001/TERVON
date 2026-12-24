@@ -7,6 +7,9 @@ names (tests pin that they filter in the pinned tree-sitter). Optional captures 
 - `@callee`: with `calls` set, the callee's dotted name, after the file's Resolver (import
   aliases), must be one of `calls`; a pattern without `@callee` raises KeyError unless the rule
   sets `callee_optional` (then that pattern is not name-checked).
+- `@n`: with `names` set, only matches whose `@n` text is one of `names` reach the rule; the
+  others are not examined or counted for it. Rules with the same query share one pattern in
+  the walk (one query for many rules that each take some of its names, say every call).
 `exempt(hit, source, resolve)` may drop a match. With `words` set, the rule is only run on a
 file whose bytes contain one of them (every match needs one: a name the query looks for).
 
@@ -61,6 +64,7 @@ class PatternRule(NamedTuple):
     exempt: Callable[[Node, bytes, Resolve], bool] | None = None
     words: tuple[str, ...] = ()
     callee_optional: bool = False  # some of the query's patterns have no @callee (not checked)
+    names: frozenset[str] = frozenset()  # the @n texts this rule takes from a shared query
 
 
 @cache
@@ -126,6 +130,19 @@ def kind_exempt(
 
 def text(node: Node, source: bytes) -> bytes:
     return source[node.start_byte : node.end_byte]
+
+
+# A whole part of a snake_case or camelCase name (`csrf_token`, `makeToken`; not `tokenize`).
+_SECRET_NAME = re.compile(
+    rb"(?:^|_)(?:tokens?|secrets?|passw[a-z0-9]*|nonces?|salts?|api_?keys?)(?:_|$)"
+)
+_CAMEL = re.compile(rb"([a-z0-9])([A-Z])")
+
+
+def secret_name(name: bytes) -> bool:
+    """Whether a whole part of the name (its first 200 bytes) is token, secret, passw...,
+    nonce, salt or api_key (also plural)."""
+    return bool(_SECRET_NAME.search(_CAMEL.sub(rb"\1_\2", name[:200]).lower()))
 
 
 def deeper_than(root: Node, limit: int) -> bool:
@@ -234,11 +251,15 @@ def run_rules(
     if not rules:
         return []
     first = (resolver.query,) if resolver else ()
-    if (language, first + tuple(r.query for r in rules)) not in _COMBINED and (
+    if (language, first + tuple(dict.fromkeys(r.query for r in rules))) not in _COMBINED and (
         len(_COMBINED) >= MAX_COMBINED
     ):
         rules = every  # bounds what crafted files can make this process compile
-    query, owner = _combined(language, first + tuple(rule.query for rule in rules))
+    queries = tuple(dict.fromkeys(rule.query for rule in rules))  # a shared query once
+    takers: list[list[int]] = [[] for _ in queries]  # the rules each query's matches go to
+    for r, rule in enumerate(rules):
+        takers[queries.index(rule.query)].append(r)
+    query, owner = _combined(language, first + queries)
     matches = _bounded_matches(language, query, tree.root_node, budget)
     if matches is None:
         budget.skip(SkipReason.DEADLINE)
@@ -253,30 +274,38 @@ def run_rules(
     examined = [0] * len(rules)
     found: list[RawHit] = []
     for pattern, caps in matches:
-        r = owner[pattern] - shift
-        if r < 0:
+        q = owner[pattern] - shift
+        if q < 0:
             continue
         if budget.expired():  # the checks below are bounded per match, not per file
             budget.skip(SkipReason.DEADLINE)
             break
-        rule = rules[r]
-        if len(lines[r]) == MAX_HITS or examined[r] == MAX_EXAMINED:
-            budget.skip(SkipReason.RULE_CAP)  # never examined
-            continue
-        examined[r] += 1
-        hit = caps["hit"][0]
-        line = hit.start_point.row + 1
-        if line in lines[r]:
-            continue
-        if "nonliteral" in caps and _literal(caps["nonliteral"][0]):
-            continue
-        # A pattern without @callee is a KeyError (a typo fails loudly) unless the rule says so.
-        if rule.calls:
-            callee = caps.get("callee") if rule.callee_optional else caps["callee"]
-            if callee and full_name(source, callee[0], resolve) not in rule.calls:
+        name: str | None = None  # the match's @n text, read once for the rules with names
+        for r in takers[q]:
+            rule = rules[r]
+            if rule.names:
+                if name is None:
+                    n = caps.get("n")
+                    name = text(n[0], source).decode("utf-8", "replace") if n else ""
+                if name not in rule.names:
+                    continue  # another rule's name in a shared query: not this rule's match
+            if len(lines[r]) == MAX_HITS or examined[r] == MAX_EXAMINED:
+                budget.skip(SkipReason.RULE_CAP)  # never examined
                 continue
-        if rule.exempt is not None and rule.exempt(hit, source, resolve):
-            continue
-        lines[r].add(line)
-        found.append(RawHit(rule.rule_id, line, _snippet(source, hit.start_byte)))
+            examined[r] += 1
+            hit = caps["hit"][0]
+            line = hit.start_point.row + 1
+            if line in lines[r]:
+                continue
+            if "nonliteral" in caps and _literal(caps["nonliteral"][0]):
+                continue
+            # A pattern without @callee is a KeyError (a typo fails loudly) unless marked so.
+            if rule.calls:
+                callee = caps.get("callee") if rule.callee_optional else caps["callee"]
+                if callee and full_name(source, callee[0], resolve) not in rule.calls:
+                    continue
+            if rule.exempt is not None and rule.exempt(hit, source, resolve):
+                continue
+            lines[r].add(line)
+            found.append(RawHit(rule.rule_id, line, _snippet(source, hit.start_byte)))
     return sorted(found, key=lambda h: h.line)

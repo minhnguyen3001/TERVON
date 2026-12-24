@@ -1017,6 +1017,197 @@ RULES |= {
 }
 
 
+_PHP_LIMITS = (
+    " TERVON matches each call as written in the PHP syntax tree (PHP mixed with HTML), by "
+    "function name in lower case, unqualified or with a leading backslash; it does not follow "
+    "values across statements or files, calls through variables or functions renamed with use "
+    "function, and it did not run the code."
+)
+_PHP_VALUE = (
+    "not written out (it holds a variable, also inside a double-quoted string or heredoc, or a "
+    "function or method call; TERVON does not check what the value holds)"
+)
+
+
+def _php(severity: Severity, cwe: str, explanation: str, remediation: str, plain: str) -> Rule:
+    return _code(severity, cwe, explanation, remediation, plain, _PHP_LIMITS)
+
+
+RULES |= {
+    "php.eval": _php(
+        Severity.HIGH,
+        "CWE-95",
+        "eval is given PHP code that is "
+        + _PHP_VALUE
+        + ". If any part comes from outside, an attacker can run their own code on the server.",
+        "Do not build code to run: use a lookup table, a switch or a parser for the data instead "
+        "of eval.",
+        "TERVON found PHP code run with eval from text that can change.",
+    ),
+    "php.shell_exec": _php(
+        Severity.HIGH,
+        "CWE-78",
+        "exec, system, passthru, shell_exec, popen or proc_open is given a command that is "
+        + _PHP_VALUE
+        + ", or backticks hold a variable or call (a proc_open command array, which runs no "
+        "shell, is not reported). The shell reads the whole text, so if any part comes from "
+        "outside, an attacker can change the command or add their own.",
+        "Run the program without a shell, for example proc_open with an array of arguments, "
+        "and check every argument against what you expect; escapeshellarg on each value is the "
+        "least to do.",
+        "TERVON found code that runs a shell command that is not written out in full.",
+    ),
+    "php.unserialize": _php(
+        Severity.HIGH,
+        "CWE-502",
+        "unserialize is given data that is "
+        + _PHP_VALUE
+        + " without the option 'allowed_classes' => false. Serialized PHP can create objects "
+        "of any loaded class, and their magic methods (__wakeup, __destruct) can then run "
+        "code an attacker chose.",
+        "Use json_decode for data from outside. Where unserialize is needed, pass "
+        "['allowed_classes' => false] and check the data's signature first.",
+        "TERVON found PHP objects read from data that can change, which can let an attacker run "
+        "code.",
+    ),
+    "php.include_variable": _php(
+        Severity.HIGH,
+        "CWE-98",
+        "include, include_once, require or require_once is given a path that holds a variable "
+        "(paths built only from strings, constants such as __DIR__ and function calls are not "
+        "reported). If any part comes from outside, an attacker can load another file, or with "
+        "allow_url_include a remote one, and run it as PHP.",
+        "Include only fixed paths. To choose a page or template, map the input to a fixed list "
+        "of allowed files.",
+        "TERVON found a PHP file loaded from a path that can change.",
+    ),
+    "php.sql_concat": _php(
+        Severity.HIGH,
+        "CWE-89",
+        "The query given to mysqli_query, mysqli_multi_query, mysqli_real_query (second "
+        "argument), mysql_query, pg_query, pg_send_query, or a method named query, exec, "
+        "multi_query or real_query on any receiver (first argument) is joined with . or is a "
+        "double-quoted string or heredoc, and holds a variable or call. If any part comes from "
+        "outside, an attacker can change the query.",
+        "Use prepared statements with placeholders, for example $pdo->prepare('SELECT * FROM t "
+        "WHERE id = ?') and execute([$id]), or mysqli's prepare and bind_param.",
+        "TERVON found what looks like a database query built by joining text, which can allow "
+        "SQL injection.",
+    ),
+    "php.weak_hash": _php(
+        Severity.MEDIUM,
+        "CWE-916",
+        "md5 or sha1, or hash with 'md5' or 'sha1', is given a value with a variable, property, "
+        "key or name starting with pass (such as $password or $_POST['pass']); other uses of md5 "
+        "and sha1 are not reported. MD5 and SHA-1 are fast and broken, so stored password "
+        "hashes made with them can be guessed quickly.",
+        "Use password_hash($password, PASSWORD_DEFAULT) to store a password and password_verify "
+        "to check it.",
+        "TERVON found a password hashed with a fast, weak hash (MD5 or SHA-1).",
+    ),
+    "php.tls_verify_off": _php(
+        Severity.HIGH,
+        "CWE-295",
+        "Certificate checks are turned off: curl_setopt or an options array sets "
+        "CURLOPT_SSL_VERIFYPEER, CURLOPT_SSL_VERIFYHOST or their CURLOPT_PROXY_ forms to false "
+        "or 0, or an array sets 'verify_peer', 'verify_peer_name' (stream context) or 'verify' "
+        "(the Guzzle option; any array with that key counts) to false or 0. Anyone on the "
+        "network path can then read or change the traffic.",
+        "Leave the checks on (VERIFYPEER true, VERIFYHOST 2, verify_peer true). For a private "
+        "certificate authority, point CURLOPT_CAINFO, 'cafile' or Guzzle's 'verify' at its "
+        "certificate.",
+        "TERVON found a connection that does not check the server's certificate.",
+    ),
+    "php.insecure_random": _php(
+        Severity.LOW,
+        "CWE-338",
+        "rand, mt_rand or uniqid is called inside a function or method, or on the right side "
+        "of an assignment, whose name has token, secret, password, nonce, salt or API key as a "
+        "whole part (such as generateToken or $csrf_token). These numbers can be guessed, so "
+        "a token made from them can be too.",
+        "Use random_bytes or random_int, for example bin2hex(random_bytes(32)) for a token.",
+        "TERVON found a predictable random number used where a secret is made.",
+    ),
+    "php.cors_any_origin_credentials": _php(
+        Severity.HIGH,
+        "CWE-942",
+        "An Access-Control-Allow-Origin header is set to * (with header() or a set, header, "
+        "withHeader, withAddedHeader or setHeader method) in a file that also sets "
+        "Access-Control-Allow-Credentials to true (anywhere in the file, comments included). "
+        "Code that allows credentials for every origin often echoes the caller's origin, so "
+        "any web site a signed-in user visits can send requests with the user's cookies and "
+        "read the answers.",
+        "List the exact origins that may call the service, and allow credentials only for those.",
+        "TERVON found cross-origin access open to every web site with the user's cookies.",
+    ),
+    "php.cors_any_origin": _php(
+        Severity.LOW,
+        "CWE-942",
+        "An Access-Control-Allow-Origin header is set to * with header() or a set, header, "
+        "withHeader, withAddedHeader or setHeader method. Any web site can read the answers; "
+        "that is fine for public data, not for anything private.",
+        "List the exact origins that may call the service, unless the data is public.",
+        "TERVON found cross-origin access open to every web site.",
+    ),
+    "php.tls_old_version": _php(
+        Severity.MEDIUM,
+        "CWE-326",
+        "An old TLS or SSL version is chosen: CURL_SSLVERSION_TLSv1, _TLSv1_0, _TLSv1_1, "
+        "_SSLv2 or _SSLv3, or a STREAM_CRYPTO_METHOD_ SSLv2, SSLv3, TLSv1_0 or TLSv1_1 constant, "
+        "given as an argument or array value, or CURLOPT_SSLVERSION set to 1 to 5. These "
+        "versions have known attacks and are turned off by modern clients and servers.",
+        "Leave CURLOPT_SSLVERSION unset or use CURL_SSLVERSION_TLSv1_2 or later, and "
+        "STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT or later in stream contexts.",
+        "TERVON found an old, weak TLS or SSL version.",
+    ),
+    "php.cookie_insecure": _php(
+        Severity.MEDIUM,
+        "CWE-614",
+        "A cookie's Secure or HttpOnly flag is written out as false: 'secure' or 'httponly' => "
+        "false in the options array of setcookie, setrawcookie or session_set_cookie_params, "
+        "false at the secure or httponly position of their arguments, or ini_set of "
+        "session.cookie_secure or session.cookie_httponly to false, 0, '0', 'off' or ''. "
+        "Without Secure the cookie is also sent over plain HTTP; without HttpOnly page scripts "
+        "can read it, so a cross-site scripting bug can steal the session (CWE-1004). Flags "
+        "left out are off too, but are not reported.",
+        "Set 'secure' => true and 'httponly' => true (and 'samesite') on session and login "
+        "cookies, and serve the site over HTTPS.",
+        "TERVON found a cookie with its Secure or HttpOnly protection turned off.",
+    ),
+    "php.weak_cipher": _php(
+        Severity.MEDIUM,
+        "CWE-327",
+        "openssl_encrypt or openssl_decrypt is given a DES, triple DES, DESX, RC2, RC4, "
+        "Blowfish, CAST5, IDEA or SEED method or any -ecb method, written out, or an mcrypt "
+        "constant for DES, triple DES, RC2, RC4 (ARCFOUR), Blowfish or ECB mode is passed. "
+        "These ciphers are broken or too weak, and ECB shows patterns in the data.",
+        "Use openssl_encrypt with 'aes-256-gcm' and a new random IV for every message, or "
+        "sodium_crypto_secretbox.",
+        "TERVON found a weak or badly configured cipher.",
+    ),
+    "php.bind_all_interfaces": _php(
+        Severity.INFO,
+        "CWE-1327",
+        "stream_socket_server is given an address written as scheme://0.0.0.0:port or "
+        "scheme://[::]:port, or socket_bind the address '0.0.0.0' or '::', so the server "
+        "listens on every network interface. Anyone who can reach the machine can then reach "
+        "the service. It is normal for servers and inside containers, so this is listed only.",
+        "Listen on 127.0.0.1 unless the service must be reached from other machines, and put "
+        "it behind a firewall or proxy when it must.",
+        "TERVON listed a server set to listen on every network interface.",
+    ),
+}
+
+# Under a test, fixture, example or docs folder (the engine's _TEST_TWINS), one severity
+# lower, as java.insecure_random: there predictable numbers are usually test data.
+RULES["php.insecure_random.test_path"] = RULES["php.insecure_random"]._replace(
+    severity=Severity.INFO,
+    plain=RULES["php.insecure_random"].plain
+    + " It is in a test, fixture, example or docs folder, where predictable numbers are "
+    "usually test data.",
+)
+
+
 _NET_LIMITS = (
     " TERVON reads only the start of each string literal, as written (not comments, not "
     "addresses later in the text, not addresses built from parts or read from settings), and "

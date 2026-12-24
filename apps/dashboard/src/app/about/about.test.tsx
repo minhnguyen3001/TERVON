@@ -36,6 +36,9 @@ describe("About page", () => {
     expect(codebase).toContain("plain http:// addresses and private IP addresses (10.x, 172.16-31.x, 192.168.x) are listed as information only");
     // The cross-language listen, cross-origin, TLS, cipher, cookie and token rules (Phase 4a).
     expect(codebase).toContain("runs 18 code security rules on Python files");
+    // PHP (Phase 4a): its rules and the templates it does not parse.
+    expect(codebase).toContain("14 on PHP files (for example eval, shell commands and backticks on changing text");
+    expect(codebase).toContain("(or for .tsx, .vue, .svelte and .phtml files)");
     expect(codebase).toContain("servers set to listen on every interface (listed as information only)");
     expect(codebase).toContain("cookies with Secure or HttpOnly turned off and JSON Web Tokens accepted without a signature");
     expect(codebase).toContain("ftp:// and telnet:// addresses in test, fixture, example or docs folders are listed as information only");

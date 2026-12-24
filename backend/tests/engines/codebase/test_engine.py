@@ -350,12 +350,14 @@ def _worst_case_repository() -> bytes:
     unit = b"var a=[1,2,3].map(function(x){return x*2});"
     files = {"repo/web/dense.js": unit * (MB // len(unit))}
     ext = {"python": "py", "javascript": "js", "typescript": "ts", "java": "java", "c": "c"}
-    ext |= {"cpp": "cpp", "go": "go"}
+    ext |= {"cpp": "cpp", "go": "go", "php": "php"}
     languages = sorted(ext)
     files["repo/src/hostile.java"] = HOSTILE["X.java"]
     for i in range(998):
         language = languages[i % len(languages)]
         body = HELLO[language] * (49_000 // len(HELLO[language]))
+        if language == "php":  # one <?php tag, then statements on lines (a second tag is an error)
+            body = b"<?php\n" + b'echo "hi";\n' * (49_000 // 11)
         files[f"repo/src/f{i:03d}.{ext[language]}"] = body
     total = sum(len(d) for d in files.values())
     assert len(files) == 1000 and 49 * MB < total <= 50 * MB
@@ -1000,6 +1002,127 @@ def test_go_match_heavy_files_in_strict_child() -> None:
         assert rule_id in stats["findings"], rule_id
     assert "go.math_rand_secret" not in stats["findings"]  # crypto/rand is past the cap
     for reason in ("rule_cap", "import_cap", "too_deep"):
+        assert reason in truncated, reason
+    assert "deadline" not in truncated
+
+
+_PHP_UNIT = b"""<?php
+// Safe-shaped code that names every rule's trigger words: no `$x` backticks, no 0.0.0.0, [::],
+// '::' or "::" listen address, no ACCESS-CONTROL- or ALLOW-CREDENTIALS header set to *.
+class Handler
+{
+    public function handle($db, $ch, array $in, string $id): array
+    {
+        $out = exec('ls -l') . system('uptime') . shell_exec('id');
+        passthru('date', $code);
+        $p = popen('ls', 'r');
+        $q = proc_open(['ls', $in['dir']], [], $pipes);
+        $v = eval('return 1;');
+        $o = unserialize($in['data'], ['allowed_classes' => false]);
+        include 'header.php';
+        require_once __DIR__ . '/../vendor/autoload.php';
+        $r = $db->query('SELECT * FROM t WHERE id = ' . (int) PHP_INT_SIZE);
+        $s = $db->prepare('SELECT * FROM t WHERE id = ?');
+        $s->execute([$id]);
+        $etag = md5($in['body']) . sha1($id);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+        $opts = ['verify' => '/etc/ssl/ca.pem', 'ssl' => ['verify_peer' => true]];
+        $n = mt_rand(1, 6) + rand(1, 6) + strlen(uniqid());
+        header('Access-Control-Allow-Origin: https://a.example');
+        header('Access-Control-Allow-Credentials: true');
+        curl_setopt($ch, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+        $ctx = ['ssl' => ['crypto_method' => STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT]];
+        setcookie('sid', $id, ['secure' => true, 'httponly' => true, 'samesite' => 'Lax']);
+        $c = openssl_encrypt($id, 'aes-256-gcm', $in['key'], 0, $in['iv'], $tag);
+        $m = MCRYPT_RIJNDAEL_128;
+        $srv = stream_socket_server('tcp://127.0.0.1:8000', $errno, $errstr);
+        return [$out, $p, $q, $v, $o, $r, $s, $etag, $opts, $n, $ctx, $c, $m, $srv, $code];
+    }
+}
+"""
+
+
+def _php_heavy_repository() -> bytes:
+    # 1000 PHP files of about 49 KB, each naming every rule's trigger words (so no rule is
+    # skipped by its word filter) in safe-shaped code, plus one eval call.
+    rest = _PHP_UNIT.removeprefix(b"<?php\n")  # one <?php tag: a second one is an error
+    body = b"<?php\n" + rest * ((49_000 - 6) // len(rest)) + b"eval($code);\n"
+    files = {f"repo/src/m{i:03d}.php": body for i in range(1000)}
+    assert 45 * MB < sum(len(d) for d in files.values()) <= 50 * MB
+    return _zip(files)
+
+
+def test_php_heavy_unit_is_safe_shaped() -> None:
+    from tervon.engines.codebase.lang_php import RULES as PHP_RULES
+    from tervon.engines.codebase.lang_php import scan as scan_php
+    from tervon.engines.codebase.parsers import parse
+
+    tree = parse("php", _PHP_UNIT)
+    assert not tree.root_node.has_error
+    assert scan_php(tree, _PHP_UNIT, Budget(60)) == []
+    assert all(w.encode() in _PHP_UNIT for rule in PHP_RULES for w in rule.words)
+
+
+@linux_only
+def test_php_heavy_repository_in_strict_child() -> None:
+    data = _php_heavy_repository()
+    t0 = time.perf_counter()
+    result = run_isolated(
+        "t_codebase_measured", _item(data), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    seconds = time.perf_counter() - t0
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, PHP-heavy repository: "
+        f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
+        f"peak RSS {stats['rss_peak'] / MB:.1f} MB, truncated: {truncated}"
+    )
+    assert seconds < 30 and stats["rss_peak"] < 512 * MB
+    assert "php.eval" in stats["findings"]  # the one vulnerable line of the files read
+    # 1000 hits, 300 listed: finding_cap 700. On a slow or loaded machine the deadline may cut
+    # files (counted), so fewer hits and a smaller cap (or none).
+    if "deadline" not in truncated:
+        assert truncated == "Skipped: finding_cap 700"
+    else:
+        assert re.fullmatch(r"Skipped: deadline \d+(, finding_cap \d+)?", truncated)
+
+
+@linux_only
+def test_php_match_heavy_files_in_strict_child() -> None:
+    # Files of about 1 MB that make many query matches, long argument and array lists, nested
+    # walks or deep trees for the PHP rules, each holding the rule's trigger word.
+    n = 990_000
+    head = b"<?php\nfunction makeToken($c) {\n"
+    repo = {
+        "eval.php": head + b"eval($c);\n" * (n // 10) + b"}\n",
+        "comments.php": head + b"exec(" + b"/**/ " * (n // 5) + b"$c);\n}\n",
+        "args.php": head + b"exec($c, " + b"$a, " * (n // 4) + b"$a);\n}\n",
+        "items.php": head + b"setcookie('s', $c, [" + b"'a' => 1, " * (n // 10) + b"]);\n}\n",
+        "nested.php": head
+        + b"md5(" * 1_000
+        + b"'a' . " * (n // 7)
+        + b"'a'"
+        + b")" * 1_000
+        + b";\n}\n",
+        "random.php": head + b"$x = rand();\n" * (n // 13) + b"}\n",
+        "deep.php": head + b"$x = " + b"(" * 70_000 + b"eval($c)" + b")" * 70_000 + b";\n}\n",
+    }
+    assert all(len(d) <= MB for d in repo.values())
+    result = run_isolated(
+        "t_codebase_measured", _item(_zip(repo)), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, PHP match-heavy files: "
+        f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB, {truncated}"
+    )
+    assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 18
+    for rule_id in ("php.eval", "php.shell_exec", "php.insecure_random"):
+        assert rule_id in stats["findings"], rule_id
+    for reason in ("rule_cap", "too_deep"):
         assert reason in truncated, reason
     assert "deadline" not in truncated
 

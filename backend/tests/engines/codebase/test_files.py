@@ -19,6 +19,8 @@ from tervon.engines.codebase.files import FileKind, classify, cpp_folders
         ("src/x.cpp", FileKind.CPP),
         ("src/x.HPP", FileKind.CPP),
         ("cmd/main.go", FileKind.GO),
+        ("public/index.php", FileKind.PHP),
+        ("views/page.phtml", FileKind.OTHER),  # templates are not parsed
         ("requirements.txt", FileKind.MANIFEST),
         ("web/package.json", FileKind.MANIFEST),
         ("go.mod", FileKind.MANIFEST),

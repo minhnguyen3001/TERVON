@@ -18,7 +18,6 @@ py.jwt_no_verify. Known false positives: a CORS call with origins "*" and creden
 reported even where a proxy or a later setting overrides it; any `bind(("0.0.0.0", ...))`.
 """
 
-import re
 from collections.abc import Callable
 from functools import partial
 
@@ -36,6 +35,7 @@ from tervon.engines.codebase.patterns import (
     kind_exempt,
     named_items,
     run_rules,
+    secret_name,
     text,
 )
 from tervon.engines.codebase.secrets import RawHit
@@ -224,11 +224,6 @@ _JWT = "\n".join(
 )
 _RANDOM_ID = "py.insecure_random"  # its exempt check is bound to each file's tree in scan
 _RANDOM_NAMES = "random randint randrange choice choices getrandbits sample uniform randbytes"
-# A whole part of a snake_case or camelCase name (`csrf_token`, `makeToken`; not `tokenize`).
-_SECRET_NAME = re.compile(
-    rb"(?:^|_)(?:tokens?|secrets?|passw[a-z0-9]*|nonces?|salts?|api_?keys?)(?:_|$)"
-)
-_CAMEL = re.compile(rb"([a-z0-9])([A-Z])")
 _WALK = 2000  # tree levels looked at for an enclosing function's name
 
 
@@ -244,9 +239,7 @@ def _outside_secret_function(
             return True
         if node.type == "function_definition":
             name = node.child_by_field_name("name")
-            if name is not None and _SECRET_NAME.search(
-                _CAMEL.sub(rb"\1_\2", text(name, source)[:200]).lower()
-            ):
+            if name is not None and secret_name(text(name, source)):
                 return False
         node = node.child_with_descendant(hit)
     budget.skip(SkipReason.RULE_CAP)  # nested past the walk: not reported, counted
