@@ -187,6 +187,9 @@ judges): any HIGH or CRITICAL finding gives `dangerous`; otherwise any MEDIUM, o
 LOW, gives `suspicious`; otherwise `no_rule_matched`. It is null until the analysis has
 succeeded. TERVON never calls anything safe: the clean result reads "No rule matched. TERVON
 cannot prove something is safe.", and `did_not_check` always lists what was not examined.
+For a repository the dashboard shows the code verdict with the listed findings counted by
+severity, then (behind "Show details") the engine's summaries (findings with no file) and the
+findings grouped by file, worst file first, each with its `path:line`, CWE and evidence as text.
 
 ## Samples and data
 

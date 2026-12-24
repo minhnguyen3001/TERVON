@@ -22,6 +22,7 @@ export default function AboutPage() {
         </ul>
         <p className="mt-2 text-sm text-muted">
           The phishing engine applies fixed rules. It does not use a model, so its findings carry no confidence number.
+          The codebase engine also applies fixed rules only, and its findings carry no confidence number either.
         </p>
       </section>
 
@@ -47,6 +48,11 @@ export default function AboutPage() {
             &quot;No rule matched&quot; only means none of TERVON&apos;s rules fired.
           </li>
           <li>TERVON does not open links, check live pages, look up reputation or read attachments.</li>
+          <li>
+            For code, TERVON reads the files of the repository but never runs them. It does not check the listed packages
+            for known problems, does not follow values across functions or files, and skips (and counts) files past its
+            size, time or file-count limits.
+          </li>
         </ul>
         <p className="mt-3 rounded border border-l-8 border-warn bg-surface p-3 font-medium">
           Do not upload private material.

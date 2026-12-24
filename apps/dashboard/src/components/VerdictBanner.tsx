@@ -21,10 +21,13 @@ export function isVerdict(v: unknown): v is Verdict {
 export default function VerdictBanner({
   verdict,
   summary,
+  counts,
   ref,
 }: {
   verdict: Verdict;
   summary: string | null;
+  // Repositories: the listed findings counted by severity (fixed words and numbers only).
+  counts?: string | null;
   ref?: Ref<HTMLElement>;
 }) {
   const { title, border } = LEVELS[verdict];
@@ -41,6 +44,11 @@ export default function VerdictBanner({
       {summary && (
         <p className="mt-2">
           <SafeText value={summary} max={500} />
+        </p>
+      )}
+      {counts && (
+        <p className="mt-2 text-sm text-muted">
+          <SafeText value={counts} />
         </p>
       )}
     </section>

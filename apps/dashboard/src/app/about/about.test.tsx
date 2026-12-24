@@ -40,6 +40,9 @@ describe("About page", () => {
     expect(text).toContain("A clean result is not a guarantee");
     expect(text).toContain("attackers can probe this site");
     expect(text).toContain("Do not upload private material");
+    expect(text).toContain("For code, TERVON reads the files of the repository but never runs them");
+    expect(text).toContain("does not check the listed packages for known problems");
+    expect(text).toContain("The codebase engine also applies fixed rules only");
     expect(screen.getByRole("heading", { name: "Data" })).toBeTruthy();
     expect(text).not.toMatch(/\bsafe\b/i);
   });

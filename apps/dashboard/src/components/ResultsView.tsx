@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { safeText } from "@/lib/safeText";
 import SafeText from "./SafeText";
 import VerdictBanner, { isVerdict } from "./VerdictBanner";
 
@@ -20,7 +21,7 @@ export type Finding = {
   file_path: string | null;
   line_start: number | null;
   line_end: number | null;
-  // Phishing rules only: the rule's name and its fixed plain-words sentence (null otherwise).
+  // Phishing and codebase rules only: the rule's name and its fixed plain-words sentence (null otherwise).
   rule_id?: string | null;
   plain?: string | null;
 };
@@ -51,6 +52,12 @@ function label(severity: string): string {
   return severity.charAt(0) + severity.slice(1).toLowerCase();
 }
 
+// Unknown severities sort after INFO.
+function rank(severity: string): number {
+  const i = SEVERITIES.indexOf(severity);
+  return i < 0 ? SEVERITIES.length : i;
+}
+
 function location(f: Finding): string | null {
   if (!f.file_path) return null;
   if (f.line_start == null) return f.file_path;
@@ -74,6 +81,27 @@ export default function ResultsView({ analysis, onReset }: { analysis: Analysis;
     .map((severity) => ({ severity, items: analysis.findings.filter((f) => f.severity === severity) }))
     .filter((g) => g.items.length > 0);
 
+  // Repositories: findings with a file are grouped by file (worst file first); the engine's
+  // summaries (no file) sit in their own section.
+  const code = analysis.input_type === "repository";
+  const inFiles = analysis.findings
+    .filter((f) => f.file_path)
+    .sort((a, b) => rank(a.severity) - rank(b.severity) || (a.line_start ?? 0) - (b.line_start ?? 0));
+  const files = [...Map.groupBy(inFiles, (f) => f.file_path!)]
+    .map(([path, items]) => ({ path, items, worst: rank(items[0].severity) }))
+    .sort((a, b) => a.worst - b.worst || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const summaries = analysis.findings.filter((f) => !f.file_path);
+  const counts = order
+    .map((s) => [s, inFiles.filter((f) => f.severity === s).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([s, n]) => `${label(s)} ${n}`)
+    .join(", ");
+  const countLine = !code
+    ? null
+    : analysis.findings_truncated
+      ? `Findings by severity (first ${analysis.findings.length} listed): ${counts || "none"}`
+      : counts && `Findings by severity: ${counts}`;
+
   // With a verdict the full findings view sits behind "Show details"; without one (failed or older
   // results) it is shown as it always was.
   const findings = (
@@ -84,7 +112,36 @@ export default function ResultsView({ analysis, onReset }: { analysis: Analysis;
           <SafeText value={`Showing the first ${analysis.findings.length} findings; more were found.`} />
         </p>
       )}
-      {groups.map(({ severity, items }, n) => {
+      {code && summaries.length > 0 && (
+        <section aria-labelledby="summary-heading">
+          <h3 id="summary-heading" className="text-lg font-semibold">
+            Repository summary
+          </h3>
+          <ul className="mt-2 space-y-3">
+            {summaries.map((f) => (
+              <li key={f.id}>
+                <FindingCard finding={f} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {code &&
+        files.map(({ path, items }) => (
+          <section key={path} aria-label={`File ${safeText(path).text}`}>
+            <h3 className="font-mono text-lg font-semibold break-all">
+              <SafeText value={path} />
+            </h3>
+            <ul className="mt-2 space-y-3">
+              {items.map((f) => (
+                <li key={f.id}>
+                  <FindingCard finding={f} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      {!code && groups.map(({ severity, items }, n) => {
         const title = `${label(severity)} (${items.length})`;
         const id = `severity-${n}`;
         return (
@@ -164,7 +221,7 @@ export default function ResultsView({ analysis, onReset }: { analysis: Analysis;
       )}
       {verdict && (
         <>
-          <VerdictBanner ref={banner} verdict={verdict} summary={analysis.verdict_summary ?? null} />
+          <VerdictBanner ref={banner} verdict={verdict} summary={analysis.verdict_summary ?? null} counts={countLine || null} />
           {notChecked.length > 0 && (
             <section aria-labelledby="not-checked-heading">
               <h3 id="not-checked-heading" className="text-lg font-semibold">
@@ -182,13 +239,14 @@ export default function ResultsView({ analysis, onReset }: { analysis: Analysis;
           <button
             type="button"
             aria-expanded={open}
+            aria-controls="results-details"
             onClick={() => setOpen((o) => !o)}
             className="rounded border border-field px-3 py-1.5 font-medium text-fg"
           >
             {open ? "Hide details" : "Show details"}
           </button>
           {open && (
-            <section aria-label="Details" className="space-y-6">
+            <section id="results-details" aria-label="Details" className="space-y-6">
               {findings}
             </section>
           )}
@@ -225,9 +283,18 @@ function FindingCard({ finding: f }: { finding: Finding }) {
           <SafeText value={f.plain} max={500} />
         </p>
       )}
-      {where && (
-        <p className="mt-1 font-mono text-muted break-all">
-          <SafeText value={where} />
+      {(where || f.cwe) && (
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-muted">
+          {where && (
+            <span className="font-mono break-all">
+              <SafeText value={where} />
+            </span>
+          )}
+          {f.cwe && (
+            <span className="rounded border border-line px-1.5 text-xs">
+              <SafeText value={f.cwe} />
+            </span>
+          )}
         </p>
       )}
       <pre className="mt-2 max-h-80 overflow-auto rounded bg-bg p-2 font-mono whitespace-pre-wrap break-words">
