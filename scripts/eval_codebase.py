@@ -83,9 +83,11 @@ def say(text: str) -> None:
 def load(corpus: Path = CORPUS) -> dict[str, dict[str, list[tuple[str, bytes]]]]:
     """rule id -> {"vulnerable": [(name, data)], "clean": [...]}, markers expanded."""
     out: dict[str, dict[str, list[tuple[str, bytes]]]] = {}
-    for folder in sorted(p for p in corpus.iterdir() if p.is_dir()):
+    for folder in sorted(p for p in corpus.iterdir() if p.is_dir() and not p.name.startswith(".")):
         groups: dict[str, list[tuple[str, bytes]]] = {"vulnerable": [], "clean": []}
         for path in sorted(folder.iterdir()):
+            if path.name.startswith("."):  # .DS_Store and other hidden files are not snippets
+                continue
             text = path.read_text()
             for marker, value in MARKERS.items():
                 text = text.replace(marker, value)

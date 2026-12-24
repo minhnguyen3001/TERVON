@@ -11,6 +11,7 @@ permissions:
 jobs:
   scripts:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.0
@@ -18,6 +19,7 @@ jobs:
 
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16.16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
@@ -48,6 +50,7 @@ jobs:
 
   dashboard:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/dashboard
@@ -66,6 +69,7 @@ jobs:
 
   extension:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/extension
@@ -84,6 +88,7 @@ jobs:
 
   vscode:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/vscode
@@ -103,6 +108,7 @@ jobs:
   smoke:
     needs: [backend, scripts, dashboard]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Allow unprivileged user namespaces (the worker's engine isolation needs them)
@@ -124,6 +130,7 @@ jobs:
   extension-e2e:
     needs: [extension]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       TERVON_ALLOWED_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000","chrome-extension://djlnkfjpfogmpkploeglpnegkeffjnlf"]'
     steps:
@@ -153,6 +160,7 @@ jobs:
   vscode-e2e:
     needs: [vscode]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0

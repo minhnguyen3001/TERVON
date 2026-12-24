@@ -1,5 +1,7 @@
-"""Crash search: when the codebase child crashes, the runner probes halves of the member list,
-finds the members that crash it alone, and runs once more without them (engine_crash).
+"""Crash search: when the codebase child crashes, the runner runs an adaptive binary search over
+prefixes of the member list (probe the first part; a crash there narrows into it, no crash puts
+the culprit in the rest), finds up to 8 members after which the child crashes, and runs once
+more without them (engine_crash). A crash from cumulative memory can blame an innocent file.
 
 The unit tests fake the crash in the runner (a chosen member index "crashes" the child); the
 engine itself runs in-process. The strict test crashes a real 512 MB child. All repositories
