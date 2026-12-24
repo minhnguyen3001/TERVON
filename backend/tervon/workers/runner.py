@@ -152,7 +152,8 @@ class _NoLongerRunning(Exception):
     pass
 
 
-_CODE_EVIDENCE = 400  # characters of a codebase finding's evidence kept
+_CODE_EVIDENCE = 200  # characters of a code excerpt kept (a finding on a file)
+_SUMMARY_EVIDENCE = 400  # a code.* summary (no file): fixed words and counts, never cut short
 
 
 def _cut(value: str | None, limit: int) -> str | None:
@@ -178,7 +179,9 @@ def _trusted(engine_name: str, f: FindingData) -> FindingData | None:
             confidence=None,
             prediction=None,
             file_path=None if f.file_path is None else display_path(f.file_path),
-            evidence=clean_text(f.evidence, _CODE_EVIDENCE),  # the engine does this too
+            evidence=clean_text(  # the engine does this too
+                f.evidence, _SUMMARY_EVIDENCE if f.file_path is None else _CODE_EVIDENCE
+            ),
         )
     if engine_name != "phishing":
         return f

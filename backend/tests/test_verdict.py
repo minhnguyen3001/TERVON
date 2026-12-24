@@ -3,7 +3,14 @@ import re
 import pytest
 
 from tervon.intake.types import InputType
-from tervon.verdict import NO_RULE_MATCHED, SKIP_RULES, did_not_check, verdict
+from tervon.verdict import (
+    NO_RULE_MATCHED,
+    NOTHING_ANALYSED,
+    NOTHING_ANALYSED_RULE,
+    SKIP_RULES,
+    did_not_check,
+    verdict,
+)
 
 P = "phishing"
 
@@ -112,6 +119,9 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
         "Encoded or split secrets",
         "Secrets in version-control history",
         "Files in build, dist, target and other vendored folders",
+        "Files in UTF-16 or other encodings with zero bytes (read as binary, never scanned)",
+        "Passwords written inside web addresses (https://user:password@host)",
+        "Whether the files are malware (any zip holding a source file is checked as code)",
         "Code security rules for languages other than Python, JavaScript, TypeScript, Java, C, "
         "C++ and Go",
         "Code in .tsx, .vue and .svelte files and in scripts inside HTML files",
@@ -127,7 +137,7 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
 def test_no_safe_word_in_any_code_vocabulary() -> None:
     from tervon.engines.codebase.rules import RULES
 
-    texts = [*did_not_check("repository", skipped=True), "findings", "review"]
+    texts = [*did_not_check("repository", skipped=True), "findings", "review", NOTHING_ANALYSED]
     for rule in RULES.values():
         texts += [rule.plain, rule.explanation, rule.remediation, rule.category]
     for text in texts:  # \b: "unsafe" in a rule's name of a weakness is allowed
@@ -136,3 +146,24 @@ def test_no_safe_word_in_any_code_vocabulary() -> None:
 
 def test_code_truncated_counts_as_skipped() -> None:
     assert "code.truncated" in SKIP_RULES
+
+
+@pytest.mark.parametrize(
+    ("findings", "expected"),
+    [
+        ([], "nothing_analysed"),
+        ([(C, "INFO"), ("indicator_inventory", "INFO")], "nothing_analysed"),
+        ([(C, "LOW")], "review"),  # e.g. a secret in a text file: it is listed, not hidden
+        ([(C, "HIGH")], "findings"),
+    ],
+)
+def test_repository_with_nothing_analysed(findings: list[tuple[str, str]], expected: str) -> None:
+    assert verdict(findings, "repository", nothing_analysed=True) == expected
+
+
+def test_nothing_analysed_is_repository_only_and_matches_the_rules_table() -> None:
+    from tervon.engines.codebase.rules import RULES
+
+    assert verdict([], "email", nothing_analysed=True) == "no_rule_matched"
+    assert RULES[NOTHING_ANALYSED_RULE].plain == NOTHING_ANALYSED
+    assert "No rule matched" not in NOTHING_ANALYSED

@@ -87,7 +87,9 @@ export default function ResultsView({ analysis, onReset }: { analysis: Analysis;
   const inFiles = analysis.findings
     .filter((f) => f.file_path)
     .sort((a, b) => rank(a.severity) - rank(b.severity) || (a.line_start ?? 0) - (b.line_start ?? 0));
-  const files = [...Map.groupBy(inFiles, (f) => f.file_path!)]
+  // A reduce, not Map.groupBy: that throws on browsers older than Chrome 117 / Safari 17.4.
+  const byFile = inFiles.reduce((m, f) => m.set(f.file_path!, [...(m.get(f.file_path!) ?? []), f]), new Map<string, Finding[]>());
+  const files = [...byFile]
     .map(([path, items]) => ({ path, items, worst: rank(items[0].severity) }))
     .sort((a, b) => a.worst - b.worst || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const summaries = analysis.findings.filter((f) => !f.file_path);
@@ -99,7 +101,7 @@ export default function ResultsView({ analysis, onReset }: { analysis: Analysis;
   const countLine = !code
     ? null
     : analysis.findings_truncated
-      ? `Findings by severity (first ${analysis.findings.length} listed): ${counts || "none"}`
+      ? `Findings by severity (first ${inFiles.length} listed): ${counts || "none"}`
       : counts && `Findings by severity: ${counts}`;
 
   // With a verdict the full findings view sits behind "Show details"; without one (failed or older

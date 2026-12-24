@@ -95,6 +95,20 @@ def test_manifest_only_repository_is_not_analysed() -> None:
     assert result.indicators == (Indicator(IndicatorKind.PACKAGE, "PyPI:a@1"),)
 
 
+def test_manifests_with_a_utf8_bom_are_read_whole() -> None:
+    bom = b"\xef\xbb\xbf"
+    files = {
+        "requirements.txt": bom + b"requests==2.31.0\nflask==3.0\n",  # first line kept
+        "web/package.json": bom + b'{"dependencies": {"express": "4.18.2"}}',  # not an error
+    }
+    result = CodebaseEngine().analyze(_item(_zip(files)))
+    assert result.indicators == tuple(
+        Indicator(IndicatorKind.PACKAGE, v)
+        for v in ("PyPI:requests@2.31.0", "PyPI:flask@3.0", "npm:express@4.18.2")
+    )
+    assert "code.truncated" not in _by_rule(result.findings)  # no manifest_error
+
+
 _MANIFESTS = {
     "repo/requirements.txt": b"requests==2.31.0\nflask>=3\n",
     "repo/web/package.json": b'{"dependencies": {"express": "^4.18.2"}, '

@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 import socket
 import tempfile
 import threading
@@ -30,6 +31,7 @@ from tervon.db.models import (
     Organization,
     User,
 )
+from tervon.verdict import NOTHING_ANALYSED
 from tervon.workers.queue import claim_next
 from tervon.workers.runner import process, run_direct
 
@@ -1041,6 +1043,33 @@ def test_repository_verdict_uses_code_values_and_codebase_plain(
     add_finding(db, analysis_id, "codebase", "HIGH", "High code.")
     body = owner.get(f"{URL}/{analysis_id}").json()
     assert body["verdict"] == "findings" and body["verdict_summary"] == "High code."
+
+
+def test_repository_with_nothing_analysed_says_so_never_no_rule_matched(
+    owner: TestClient, db_engine: Engine
+) -> None:
+    # A React-style folder: .tsx and a manifest only; no file in a parsed language.
+    data = make_zip({"package.json": b'{"dependencies": {"react": "18.0.0"}}', "a.tsx": b"x\n"})
+    analysis_id = upload(owner, data, "repo.zip").json()["id"]
+    run_worker(db_engine)
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["input_type"] == "repository" and body["status"] == "succeeded"
+    assert body["verdict"] == "nothing_analysed"
+    assert body["verdict_summary"] == NOTHING_ANALYSED
+    assert "Logic and design flaws" in body["did_not_check"]
+    text = " ".join([body["verdict"], body["verdict_summary"], *body["did_not_check"]])
+    assert "No rule matched" not in text and not re.search(r"\bsafe\b", text, re.I)
+
+
+def test_nothing_analysed_gives_way_to_a_secret_finding(owner: TestClient, db: Session) -> None:
+    data = make_zip({"package.json": b"{}", "a.tsx": b"x\n"})
+    analysis_id = UUID(upload(owner, data, "repo.zip").json()["id"])
+    db.execute(update(Analysis).where(Analysis.id == analysis_id).values(status="succeeded"))
+    add_finding(db, analysis_id, "codebase", "INFO", "Nothing.", "code.nothing_analysed")
+    assert owner.get(f"{URL}/{analysis_id}").json()["verdict"] == "nothing_analysed"
+    add_finding(db, analysis_id, "codebase", "HIGH", "A key.", "secret.aws_access_key")
+    body = owner.get(f"{URL}/{analysis_id}").json()
+    assert body["verdict"] == "findings" and body["verdict_summary"] == "A key."
 
 
 def test_no_rule_matched_keeps_the_required_sentence_even_with_a_phishing_plain(

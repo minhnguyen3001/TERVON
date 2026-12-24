@@ -29,6 +29,8 @@ describe("About page", () => {
     const codebase = ENGINES_TODAY.find((e) => e.name === "codebase")!.text;
     expect(codebase).toContain("requirements.txt, package.json, go.mod and pom.xml files as an inventory");
     expect(codebase).not.toMatch(/vulnerab/i);
+    // A repository with nothing analysed never gets the plain "no rule matched" wording.
+    expect(codebase).toContain("the result says nothing was analysed, not that no rule matched");
     // Languages with code rules today are not listed as coming.
     expect(ENGINES_COMING.join(" ")).not.toMatch(/Java|C\+\+|\bC\b|\bGo\b/);
   });

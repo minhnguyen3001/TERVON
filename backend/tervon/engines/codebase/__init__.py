@@ -164,7 +164,7 @@ def _read_manifest(path: str, data: bytes, packages: _Packages, budget: Budget) 
         budget.skip(SkipReason.MANIFEST_TOO_LARGE)
         return 0
     try:
-        found = parse_manifest(path, data.decode("utf-8", "replace"))
+        found = parse_manifest(path, data.decode("utf-8-sig", "replace"))  # a BOM is not a name
     except ManifestError:
         budget.skip(SkipReason.MANIFEST_ERROR)
         return 0

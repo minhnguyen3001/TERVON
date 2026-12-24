@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as vscode from "./test/vscode";
 import { activate, NOT_A_REPOSITORY } from "./extension";
 import { collectFiles } from "./collect";
-import { toDiagnostics } from "./diagnostics";
+import { strippedTop, toDiagnostics } from "./diagnostics";
 
 vi.mock("../../dashboard/src/lib/pow", () => ({ solvePowChunked: vi.fn(async () => "nonce") }));
 
@@ -269,4 +269,55 @@ test("test_non_repository_answer_warns_in_the_notification_not_no_rule_matched",
   const last = vscode.window.showWarningMessage.mock.calls.at(-1)!;
   expect(last).toEqual([NOT_A_REPOSITORY]);
   expect(String(last[0])).not.toContain("No rule matched");
+});
+
+test("test_one_top_folder_workspace_still_gets_diagnostics", async () => {
+  // The server strips a lone top folder (GitHub zip layout): "src/app.py" comes back as "app.py".
+  const sent = new Set(["src/app.py", "src/lib/b.py"]);
+  expect(strippedTop(sent)).toBe("src");
+  expect(strippedTop(new Set(["src/app.py", "README.md"]))).toBeNull();
+  expect(strippedTop(new Set(["src", "src/a.py"]))).toBeNull(); // the server keeps these too
+  expect(strippedTop(new Set())).toBeNull();
+  const f = (file_path: string) => ({ severity: "HIGH", rule_id: "r", plain: "p", file_path, line_start: 1, line_end: 1 });
+  const map = toDiagnostics([f("app.py"), f("lib/b.py"), f("src/app.py")], vscode.Uri.file("/w") as never, sent);
+  expect([...map.keys()].map((u) => u.fsPath).sort()).toEqual(["/w/src/app.py", "/w/src/lib/b.py"]);
+
+  // Whole command: a workspace holding only app/ gets its finding in the Problems panel.
+  rmSync(join(ws, "package.json"));
+  const stripped = { ...RESULT, findings: RESULT.findings.map((x) => (x.file_path ? { ...x, file_path: "main.py" } : x)) };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit = {}) =>
+      new URL(url).pathname === "/api/v1/analyses/a1" ? reply(200, stripped) : server()(url, init),
+    ),
+  );
+  vscode.window.showWarningMessage.mockResolvedValueOnce("Send");
+  await runCommand();
+  expect(vscode.diagnostics.size).toBe(1);
+  expect(vscode.window.showInformationMessage).toHaveBeenCalledWith("TERVON: Serious findings. 1 finding in the Problems panel.");
+});
+
+test("test_nothing_analysed_toast_never_says_no_rule_matched", async () => {
+  const nothing = { ...RESULT, verdict: "nothing_analysed", findings: [RESULT.findings[1]] };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit = {}) =>
+      new URL(url).pathname === "/api/v1/analyses/a1" ? reply(200, nothing) : server()(url, init),
+    ),
+  );
+  vscode.window.showWarningMessage.mockResolvedValueOnce("Send");
+  await runCommand();
+  expect(vscode.window.showInformationMessage).toHaveBeenCalledWith("TERVON: Nothing was analysed. 0 findings in the Problems panel.");
+});
+
+test.skipIf(process.getuid?.() === 0)("test_unreadable_file_is_skipped_and_counted", () => {
+  put("locked.py", "x = 1\n");
+  chmodSync(join(ws, "locked.py"), 0o000);
+  try {
+    const { files, skipped } = collectFiles(ws);
+    expect(files.map((f) => f.path)).toEqual(["app/main.py", "package.json"]);
+    expect(skipped).toBe(1);
+  } finally {
+    chmodSync(join(ws, "locked.py"), 0o600);
+  }
 });

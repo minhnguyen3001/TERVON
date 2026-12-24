@@ -7,8 +7,8 @@ and so on) in a web dashboard.
 
 ## Status
 
-This is Phase 2. It runs on your own machine (Docker); there is no public TERVON site. It
-includes:
+This is Phase 3 (phishing engine, codebase engine, Chrome plug-in and VS Code extension). It
+runs on your own machine (Docker); there is no public TERVON site. It includes:
 
 - the intake pipeline: upload and paste, type detection, safe archive handling, size and rate
   limits, a fair database queue and a worker that runs engines in an isolated child process
@@ -20,8 +20,11 @@ includes:
 - the **codebase** engine, which reads an uploaded repository zip (never runs it; a zip counts
   as a repository when, by member names only, it has a `.git` folder, a project file such as
   `package.json` or `pyproject.toml` at the top or under one top folder, or any file with a
-  suffix the engine analyses, such as `.py`, `.js`, `.java`, `.c` or `.go`), lists its
-  files, looks for secrets written in its text files (shown masked) and runs 10 pattern rules
+  suffix the engine analyses, such as `.py`, `.js`, `.java`, `.c` or `.go`, at any depth: so a
+  zip holding any source file is checked as code, and TERVON does not check whether the files
+  are malware), lists its files, looks for secrets written in its text files (8 secret rules:
+  private keys, AWS, GitHub, Slack, Stripe and Google keys, JSON Web Tokens and passwords or
+  keys assigned in code; shown masked) and runs 10 pattern rules
   on Python files (eval/exec, os.system, shell=True, pickle and marshal, yaml.load, SQL built
   from text, MD5/SHA-1, verify=False, debug=True, tempfile.mktemp), 9 on JavaScript and
   TypeScript files (eval and new Function, child_process exec, innerHTML and document.write,
@@ -42,19 +45,26 @@ includes:
   and devDependencies), `go.mod` (require lines) and `pom.xml` (dependencies, version only
   when written out) as `package` indicators (`ecosystem:name@version`, at most 5,000 and 4 MB
   of names per repository, manifests up to 1 MB; XML with a DTD is refused). This is an
-  inventory only:
-  the packages are not checked for known vulnerabilities. If a file makes the isolated
-  codebase child crash (for example by using more memory than it has), the worker retries on
-  halves of the file list, finds up to 8 such files and runs once more without them; they are
-  not checked and are counted as `engine_crash` (at most 16 extra runs and twice the analysis
-  timeout; past that the analysis fails as before)
+  inventory only: the packages are not checked for known vulnerabilities. The rules table
+  (`backend/tervon/engines/codebase/rules.py`) holds 61 rule ids: these 48 security and secret
+  rules, 9 `.test_path` twins (the same rule under test, fixture, example or docs folders,
+  listed as INFO) and 4 `code.*` summaries (inventory, dependencies, nothing analysed,
+  skipped). If the isolated codebase child crashes (for example by using more memory than it
+  has), the worker runs a binary search over the file list in walk order (each probe runs
+  the files up to a point; a crash narrows the search into that part), finds up to 8 files
+  after which the child crashes and runs once more without them; they are not checked and are
+  counted as `engine_crash` (at most 16 extra runs and twice the analysis timeout; past that
+  the analysis fails as before). When a crash comes from many files together (memory used up
+  over the walk), the file it stops on can be innocent: that file is then skipped and counted
+  as `engine_crash` too, and the rest of the repository is analysed
 - demo sessions (protected by a proof-of-work), accounts and API keys, synthetic samples, and a
   dashboard (Overview, Analyze, Samples, About) with a per-request Content-Security-Policy
 - a **Chrome plug-in** (`apps/extension`) that sends one cleaned address, and only on request
   the page's form and link structure, for a check
 - a **VS Code extension** (`apps/vscode`) that, only when you run "TERVON: Check workspace" and
   confirm the exact file list, sends the open folder (as a zip, honouring `.gitignore`; no `.git`,
-  `node_modules`, binaries or files over 1 MB; at most 8 MB) to the TERVON server in its
+  `node_modules`, links, binaries, unreadable files or files over 1 MB; at most 1,000 files and
+  8 MB; files left out are counted in the preview) to the TERVON server in its
   `tervon.serverUrl` setting and shows the findings in the Problems panel. Run it in an Extension
   Development Host (see apps/vscode/README.md); it is not in the VS Code Marketplace
 
@@ -150,11 +160,11 @@ the rules, so these numbers say how the rules behave on the shapes they were wri
 how often they find real vulnerabilities. Measured on 2026-12-24:
 
 - vulnerable snippets: 185, detected 171, missed 14. Every miss is one of 13 extra snippets
-  written in shapes the rules do not follow: 12 listed as limits in the rule notes (a query or
-  command built on an earlier line, `hashlib.new`, `session.verify = False`,
-  `app.debug = True`, `spawn` with `shell: true`, `insertAdjacentHTML`, a StringBuilder query,
-  ProcessBuilder with `sh -c`, `DigestUtils`, `crypto.MD5`; `app.debug = True` was added to
-  the notes now) and a type-annotated assignment, `password: str = "..."`, which the generic
+  written in shapes the rules do not follow: 12 in shapes listed as limits in the rule notes
+  (a SQL query built on an earlier line in Python, JavaScript and Go, `hashlib.new`,
+  `session.verify = False`, `app.debug = True`, `spawn` with `shell: true`,
+  `insertAdjacentHTML`, a StringBuilder query, ProcessBuilder with `sh -c`, `DigestUtils`,
+  `crypto.MD5`) and a type-annotated assignment, `db_password: str = "..."`, which the generic
   secret rule misses (counted twice: the rule and its `.test_path` twin)
 - clean snippets: 171, false hits 10 (sanitised HTML given to innerHTML and
   dangerouslySetInnerHTML, a filtered ObjectInputStream, a SQL table name from a constant, MD5
@@ -162,9 +172,17 @@ how often they find real vulnerabilities. Measured on 2026-12-24:
   header and a URL path under a password-like name; the last two counted twice, twin included)
 - 61.1 false positives per 1,000 functions on the clean corpus (8 findings in 131 functions,
   counted with tree-sitter)
-- a 1000-file, 49.8 MB synthetic repository built from the corpus: 9.34 s, 9.41 s and 9.43 s
-  wall (three runs), peak memory 94.4 to 94.5 MB, in the strict child (512 MB, 30 s), Linux
-  arm64 in Docker on a Mac (x86 not measured)
+- a 1000-file, 49.8 MB synthetic repository made of whole repeats of the corpus snippets:
+  9.34 s, 9.41 s and 9.43 s wall (three runs), peak memory 94.4 to 94.5 MB, in the strict
+  child (512 MB, 30 s), Linux arm64 in Docker on a Mac (x86 not measured; one re-run after
+  the final fixes on 2026-12-24: 9.49 s, 95.0 MB). The engine hit its
+  caps on this repository (`Skipped: finding_cap 12512, rule_cap 96004, secret_cap 21501`; no
+  deadline), so it is not a worst case: the language-heavy synthetic worst cases in the engine
+  tests (`backend/tests/engines/codebase/test_engine.py`, one per language) take 18 to 19 s in
+  the same child, against the engine's 20 s deadline. To reproduce, run the script on Linux in
+  a container with the worker's settings, for example
+  `docker run --rm --user 10001:10001 --security-opt no-new-privileges:true --security-opt seccomp=deploy/seccomp-worker.json --read-only --tmpfs /tmp -m 1g <image with backend dev dependencies> python scripts/eval_codebase.py`
+  (the strict-child line prints the wall time, peak memory and skip counts)
 
 ### Development on macOS
 
@@ -183,6 +201,10 @@ runs in strict mode.
 | Analyses per visitor | 20 per hour (per visitor only behind a trusted proxy, see below) |
 | Demo data | deleted 1 hour after the demo session starts |
 | Queued analyses | marked `expired` and their input deleted if no worker starts them within 1 hour |
+| Codebase engine | 20 s deadline inside the 30 s child (512 MB); files over 1 MB not read; 300 findings kept per analysis (the rest counted); secrets looked for in the first 10,000 characters of a line |
+| Codebase crash search | at most 16 extra runs, twice the analysis timeout and 8 skipped files |
+| Dependency manifests | 1 MB each; 5,000 different packages and 4 MB of names per repository |
+| VS Code extension | sends at most 1,000 files and 8 MB, no file over 1 MB |
 
 In the Docker stack every browser request reaches the API through the dashboard. So all
 visitors share one rate-limit identity (the dashboard's address). Limits count each visitor
@@ -199,7 +221,16 @@ judges): any HIGH or CRITICAL finding gives `dangerous`; otherwise any MEDIUM, o
 LOW, gives `suspicious`; otherwise `no_rule_matched`. It is null until the analysis has
 succeeded. TERVON never calls anything safe: the clean result reads "No rule matched. TERVON
 cannot prove something is safe.", and `did_not_check` always lists what was not examined.
-For a repository the dashboard shows the code verdict with the listed findings counted by
+
+A repository gets code wording instead: any HIGH or CRITICAL finding gives `findings`;
+otherwise any MEDIUM or any single LOW finding gives `review` (a listed code finding never
+sits beside "No rule matched"); otherwise `nothing_analysed` when no file in a language TERVON
+parses (Python, JavaScript, TypeScript, Java, C, C++, Go) was parsed, else `no_rule_matched`.
+Secrets are looked for in every text file and manifests are read either way, so a secret in a
+repository of, say, `.tsx` or Ruby files still gives `findings` or `review`; with no finding
+it says "Nothing was analysed" and "No source file in a supported language was analysed, so
+TERVON can tell you little about this code.", never "No rule matched" alone, and lists what
+TERVON did not check. For a repository the dashboard shows the code verdict with the listed findings counted by
 severity, then (behind "Show details") the engine's summaries (findings with no file) and the
 findings grouped by file, worst file first, each with its `path:line`, CWE and evidence as text.
 
@@ -210,7 +241,7 @@ real people, hosts, credentials or traffic. Every sample is labelled "Synthetic 
 dashboard and `synthetic: true` in the API. The `repo-vulnerable` sample holds fake, obviously
 invalid credentials and one deliberately vulnerable line each in Python, JavaScript, Java, C and
 Go, every file marked as a synthetic sample; `repo-clean` is a small ordinary repository that
-gives "No rule matched". The smoke test checks both.
+gives "No rule matched". The smoke test checks both (`findings` and `no_rule_matched`).
 
 ## Licence
 

@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { ClientError, TervonClient } from "./client";
 import { buildZip, collectFiles, type WorkspaceFile } from "./collect";
-import { placed, SEVERITIES, toDiagnostics, type Finding } from "./diagnostics";
+import { localPath, SEVERITIES, strippedTop, toDiagnostics, type Finding } from "./diagnostics";
 
 const DEFAULT_SERVER = "http://localhost:3000";
 const BAD_SETTING = `TERVON: the server setting (tervon.serverUrl) must be a bare http or https address such as ${DEFAULT_SERVER}.`;
@@ -18,6 +18,7 @@ const VERDICTS: Record<string, string> = {
   findings: "Serious findings",
   review: "Findings to review",
   no_rule_matched: "No rule matched",
+  nothing_analysed: "Nothing was analysed",
 };
 
 /** The setting's origin, or null unless it is a bare http(s) origin (no path, query or login). */
@@ -115,10 +116,12 @@ async function checkWorkspace(output: vscode.OutputChannel, problems: vscode.Dia
   const sent = new Set(files.map((f) => f.path));
   problems.clear();
   problems.set([...toDiagnostics(findings, folder.uri, sent)]);
-  const inFiles = findings.filter((f) => placed(f, sent)).length;
+  const top = strippedTop(sent);
+  const placed = (f: Finding) => localPath(f, sent, top) !== null;
+  const inFiles = findings.filter(placed).length;
   const counts = new Map<string, number>();
   for (const f of findings) {
-    if (placed(f, sent)) continue;
+    if (placed(f)) continue;
     const sev = (SEVERITIES as readonly unknown[]).includes(f.severity) ? f.severity : "other";
     counts.set(sev, (counts.get(sev) ?? 0) + 1);
   }

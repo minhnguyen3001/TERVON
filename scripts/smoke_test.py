@@ -272,12 +272,14 @@ def analyze_samples(s: Smoke) -> str:
             f"unexpected engines {sorted(engines)}",
         )
         # The phishing engine must really run: every email or URL sample but the clean one has
-        # a phishing finding, and the clean one gets the "no rule matched" verdict.
+        # a phishing finding, and the clean one gets the "no rule matched" verdict (for
+        # repo-clean also: its files were analysed, so never "nothing_analysed").
         if sample["id"] in ("clean-email", "repo-clean"):
             check(a["verdict"] == "no_rule_matched", f"{sample['id']} verdict {a['verdict']}")
         elif a["input_type"] in ("email", "url"):
             check("phishing" in engines, f"no phishing finding for sample {sample['id']}")
         elif a["input_type"] == "repository":  # the codebase engine must really run too
+            check(a["verdict"] == "findings", f"{sample['id']} verdict {a['verdict']}")
             rules = {f["rule_id"] for f in a["findings"] if f["engine"] == "codebase"}
             missing = REPO_VULNERABLE_RULES - rules
             check(not missing, f"{sample['id']} is missing {sorted(missing)}")

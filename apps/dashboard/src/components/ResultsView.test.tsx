@@ -199,9 +199,32 @@ describe("repository results", () => {
   });
 
   it("says the counts cover only the listed findings when the list was cut", () => {
-    repo({ verdict: "review", verdict_summary: "s", findings_truncated: true, findings: [code({ severity: "LOW", file_path: "a.py" })] });
+    repo({
+      verdict: "review",
+      verdict_summary: "s",
+      findings_truncated: true,
+      findings: [
+        code({ severity: "LOW", file_path: "a.py" }),
+        // Summaries have no file: not counted in "first N listed".
+        code({ severity: "INFO", file_path: null, line_start: null, line_end: null, rule_id: "code.inventory" }),
+      ],
+    });
     const banner = screen.getByRole("region", { name: "Findings to review" });
     expect(within(banner).getByText("Findings by severity (first 1 listed): Low 1")).toBeTruthy();
+  });
+
+  it("test_nothing_analysed_banner_says_so_with_the_not_checked_list", () => {
+    const NOTHING = "No source file in a supported language was analysed, so TERVON can tell you little about this code.";
+    const { container } = repo({
+      verdict: "nothing_analysed",
+      verdict_summary: NOTHING,
+      findings: [code({ severity: "INFO", file_path: null, line_start: null, line_end: null, rule_id: "code.nothing_analysed" })],
+    });
+    const banner = screen.getByRole("region", { name: "Nothing was analysed" });
+    expect(within(banner).getByText(NOTHING)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/No rule matched|\bsafe/i);
+    const section = screen.getByRole("region", { name: "What TERVON did not check" });
+    expect(within(section).getAllByRole("listitem").map((li) => li.textContent)).toEqual(CODE_NOT_CHECKED);
   });
 
   it("shows the path:line label, a CWE chip and the fixed texts", () => {
@@ -250,7 +273,7 @@ describe("repository results", () => {
   });
 
   it("test_repository_never_says_safe_and_has_no_phishing_wording", () => {
-    for (const verdict of ["findings", "review", "no_rule_matched"]) {
+    for (const verdict of ["findings", "review", "no_rule_matched", "nothing_analysed"]) {
       const { container, unmount } = repo({
         verdict,
         verdict_summary: verdict === "no_rule_matched" ? NO_RULE : "A code finding.",

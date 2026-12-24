@@ -36,7 +36,14 @@ from tervon.intake.detect import detect_input_type, looks_like_zip
 from tervon.intake.types import InputType
 from tervon.limits import SEVERITIES
 from tervon.services.audit import audit
-from tervon.verdict import NO_RULE_MATCHED, SKIP_RULES, did_not_check, verdict
+from tervon.verdict import (
+    NO_RULE_MATCHED,
+    NOTHING_ANALYSED,
+    NOTHING_ANALYSED_RULE,
+    SKIP_RULES,
+    did_not_check,
+    verdict,
+)
 from tervon.workers.queue import enqueue
 
 router = APIRouter(prefix="/analyses", tags=["analyses"])
@@ -350,7 +357,22 @@ def get_analysis(analysis_id: UUID, principal: CurrentPrincipal, db: DbSession) 
                 Finding.analysis_id == analysis_id
             )
         )
-        result = verdict([(engine, sev) for engine, sev in pairs], analysis.input_type)
+        marks = set(
+            db.scalars(
+                scoped(select(Finding.rule_id), Finding, principal.org_id)
+                .where(
+                    Finding.analysis_id == analysis_id,
+                    Finding.rule_id.in_((*SKIP_RULES, NOTHING_ANALYSED_RULE)),
+                )
+                .distinct()
+            )
+        )
+        skipped = bool(marks - {NOTHING_ANALYSED_RULE})
+        result = verdict(
+            [(engine, sev) for engine, sev in pairs],
+            analysis.input_type,
+            nothing_analysed=NOTHING_ANALYSED_RULE in marks,
+        )
         top_plain = db.scalar(
             scoped(select(Finding.plain), Finding, principal.org_id)
             .where(
@@ -362,15 +384,12 @@ def get_analysis(analysis_id: UUID, principal: CurrentPrincipal, db: DbSession) 
             .limit(1)
         )
         # The clean result always carries the required sentence, never a finding's text.
-        summary = NO_RULE_MATCHED if result == "no_rule_matched" else top_plain
-        skipped = (
-            db.scalar(
-                scoped(select(Finding.id), Finding, principal.org_id)
-                .where(Finding.analysis_id == analysis_id, Finding.rule_id.in_(SKIP_RULES))
-                .limit(1)
-            )
-            is not None
-        )
+        if result == "no_rule_matched":
+            summary = NO_RULE_MATCHED
+        elif result == "nothing_analysed":
+            summary = NOTHING_ANALYSED
+        else:
+            summary = top_plain
     return AnalysisOut(
         **AnalysisSummary.model_validate(analysis).model_dump(),
         verdict=result,

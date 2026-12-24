@@ -20,6 +20,7 @@ describe("verdict banner", () => {
       ["findings", "A high code finding.", "Serious findings"],
       ["review", "A medium code finding.", "Findings to review"],
       ["no_rule_matched", NO_RULE, "No rule matched"],
+      ["nothing_analysed", "No source file in a supported language was analysed.", "Nothing was analysed"],
     ];
     for (const [verdict, summary, title] of cases) {
       const { unmount } = show({ verdict, verdict_summary: summary });

@@ -20,9 +20,20 @@ const LEVEL: Record<string, vscode.DiagnosticSeverity> = {
   INFO: vscode.DiagnosticSeverity.Information,
 };
 
-/** A finding is placed only on a file that was sent: the server's path is never trusted. */
-export function placed(f: Finding, sent: Set<string>): boolean {
-  return typeof f.file_path === "string" && sent.has(f.file_path);
+/** The one top folder the server strips from every path (engine _strip_top_folder, for GitHub
+ * zips): every sent path starts with the same first segment and is longer than it plus "/". */
+export function strippedTop(sent: Set<string>): string | null {
+  const tops = new Set([...sent].map((p) => p.split("/", 1)[0]));
+  if (tops.size !== 1) return null;
+  const [top] = tops;
+  return [...sent].every((p) => p.length > top.length + 1) ? top : null;
+}
+
+/** The sent file a finding is on, or null: the server's path is never trusted, only matched. */
+export function localPath(f: Finding, sent: Set<string>, top = strippedTop(sent)): string | null {
+  if (typeof f.file_path !== "string") return null;
+  const path = top === null ? f.file_path : `${top}/${f.file_path}`;
+  return sent.has(path) ? path : null;
 }
 
 function line(n: number | null, fallback: number): number {
@@ -32,8 +43,10 @@ function line(n: number | null, fallback: number): number {
 /** One entry per file; message = the finding's plain words (fixed vocabulary), code = rule_id. */
 export function toDiagnostics(findings: Finding[], root: vscode.Uri, sent: Set<string>): Map<vscode.Uri, vscode.Diagnostic[]> {
   const byPath = new Map<string, vscode.Diagnostic[]>();
+  const top = strippedTop(sent);
   for (const f of findings) {
-    if (!placed(f, sent)) continue;
+    const path = localPath(f, sent, top);
+    if (path === null) continue;
     const start = line(f.line_start, 0);
     const end = Math.max(start, line(f.line_end, start));
     const d = new vscode.Diagnostic(
@@ -43,9 +56,9 @@ export function toDiagnostics(findings: Finding[], root: vscode.Uri, sent: Set<s
     );
     d.source = "TERVON";
     if (typeof f.rule_id === "string") d.code = f.rule_id;
-    const list = byPath.get(f.file_path!) ?? [];
+    const list = byPath.get(path) ?? [];
     list.push(d);
-    byPath.set(f.file_path!, list);
+    byPath.set(path, list);
   }
   return new Map([...byPath].map(([p, d]) => [vscode.Uri.joinPath(root, ...p.split("/")), d]));
 }

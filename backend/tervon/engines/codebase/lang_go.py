@@ -213,8 +213,8 @@ def _imports(
     budget: Budget, state: dict[str, bool], matches: list[dict[str, list[Node]]], source: bytes
 ) -> Resolve:
     """Maps each local name to its import path. At most MAX_IMPORTS specs are read per file;
-    the rest are counted as import_cap. Records in `state` whether a crypto/ package is
-    imported."""
+    the rest, and paths over 200 bytes (not resolved), are counted as import_cap. Records in
+    `state` whether a crypto/ package is imported."""
     aliases: dict[str, str] = {}
     read = 0
     skipped = 0
@@ -226,7 +226,10 @@ def _imports(
             return
         read += 1
         path_node, name = spec.child_by_field_name("path"), spec.child_by_field_name("name")
-        if path_node is None or path_node.end_byte - path_node.start_byte > 202:
+        if path_node is None:
+            return
+        if path_node.end_byte - path_node.start_byte > 202:  # 200 bytes inside the quotes
+            skipped += 1  # not resolved: counted, same unit (import entries)
             return
         path = _text(path_node, source)[1:-1].decode("utf-8", "replace")
         state["crypto"] = state["crypto"] or path.startswith("crypto/")

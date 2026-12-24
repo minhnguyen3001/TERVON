@@ -83,8 +83,9 @@ function ignored(rules: Rule[], rel: string, isDir: boolean): boolean {
 }
 
 /** Every file that would be sent, sorted by path. Skips `.git`, `node_modules`, links,
- * ignored, binary and over-size files, and files past the total or count limit; ignored
- * folders are not walked, so their files are not counted in `skipped`. */
+ * ignored, binary, unreadable and over-size files, and files past the total or count limit;
+ * ignored folders are not walked, so their files are not counted in `skipped` (an unreadable
+ * folder counts as one). */
 export function collectFiles(root: string, limits: Limits = LIMITS): { files: WorkspaceFile[]; skipped: number } {
   const files: WorkspaceFile[] = [];
   let skipped = 0;
@@ -101,21 +102,29 @@ export function collectFiles(root: string, limits: Limits = LIMITS): { files: Wo
     for (const name of names) {
       const path = rel + name;
       const full = join(dir, name);
-      const st = lstatSync(full);
-      if (st.isDirectory()) {
-        if (!NEVER.has(name) && !ignored(rules, path, true)) walk(full, path + "/", rules);
-        continue;
-      }
-      if (!st.isFile() || ignored(rules, path, false)) {
-        skipped++; // links and special files are never followed
-        continue;
-      }
-      if (st.size > limits.maxFileBytes || total + st.size > limits.maxTotalBytes || files.length >= limits.maxFiles) {
-        skipped++;
-        continue;
-      }
-      const data = new Uint8Array(readFileSync(full));
-      if (data.length !== st.size || data.subarray(0, BINARY_SNIFF).includes(0)) {
+      // One unreadable entry (say a root-owned file in a Docker volume) is skipped and counted,
+      // never the whole check stopped.
+      let data: Uint8Array;
+      try {
+        const st = lstatSync(full);
+        if (st.isDirectory()) {
+          if (!NEVER.has(name) && !ignored(rules, path, true)) walk(full, path + "/", rules);
+          continue;
+        }
+        if (!st.isFile() || ignored(rules, path, false)) {
+          skipped++; // links and special files are never followed
+          continue;
+        }
+        if (st.size > limits.maxFileBytes || total + st.size > limits.maxTotalBytes || files.length >= limits.maxFiles) {
+          skipped++;
+          continue;
+        }
+        data = new Uint8Array(readFileSync(full));
+        if (data.length !== st.size || data.subarray(0, BINARY_SNIFF).includes(0)) {
+          skipped++;
+          continue;
+        }
+      } catch {
         skipped++;
         continue;
       }

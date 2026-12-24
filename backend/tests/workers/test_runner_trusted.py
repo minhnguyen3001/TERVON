@@ -93,8 +93,14 @@ def test_codebase_file_path_is_sanitised_by_the_runner() -> None:
 
 
 def test_codebase_evidence_is_cut_and_cleaned_by_the_runner() -> None:
-    forged = replace(_child("py.eval_exec"), evidence="eval(x)\u202e\x1b[31m" + "a" * 1000)
+    forged = replace(
+        _child("py.eval_exec"), file_path="a.py", evidence="eval(x)\u202e\x1b[31m" + "a" * 1000
+    )
     pinned = _trusted("codebase", forged)
-    assert pinned is not None and len(pinned.evidence) == 400
+    assert pinned is not None and len(pinned.evidence) == 200  # an excerpt: at most 200
+    summary = _trusted(
+        "codebase", replace(_child("code.truncated"), file_path=None, evidence="a" * 1000)
+    )
+    assert summary is not None and len(summary.evidence) == 400  # counts only, never cut short
     assert pinned.evidence.startswith("eval(x)") and "\u202e" not in pinned.evidence
     assert "\x1b" not in pinned.evidence

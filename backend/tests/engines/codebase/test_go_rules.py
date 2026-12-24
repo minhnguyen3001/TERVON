@@ -322,6 +322,17 @@ def test_many_imports_are_read_up_to_the_cap_and_counted() -> None:
     assert hits == [] and budget.skipped == {"import_cap": 98_002} and seconds < 5
 
 
+def test_import_path_over_200_bytes_is_counted_not_resolved() -> None:
+    long = "x/" + "a" * 199  # 201 bytes: never resolved, counted as one import entry
+    budget = Budget(60)
+    source = _go('e := exec.Command("sh", "-c", c)', (f'exec "{long}"',))
+    assert _scan(source, budget) == []
+    assert budget.skipped == {"import_cap": 1}
+    budget = Budget(60)
+    assert _scan(_go("x := 1", ("os/exec", "a/" + "b" * 198)), budget) == []  # 200 bytes: read
+    assert budget.skipped == {}
+
+
 def test_code_nested_past_the_query_depth_is_counted() -> None:
     n = 70_000
     source = _go("unsafe.Pointer(a)\nx = " + "(" * n + "unsafe.Pointer(b)" + ")" * n)
