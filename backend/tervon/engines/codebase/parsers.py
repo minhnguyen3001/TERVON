@@ -12,12 +12,18 @@ from functools import cache
 
 import tree_sitter
 import tree_sitter_c
+import tree_sitter_c_sharp
 import tree_sitter_cpp
 import tree_sitter_go
+import tree_sitter_hcl
 import tree_sitter_java
 import tree_sitter_javascript
+import tree_sitter_php
 import tree_sitter_python
+import tree_sitter_ruby
+import tree_sitter_rust
 import tree_sitter_typescript
+import tree_sitter_yaml
 
 _GRAMMARS: dict[str, Callable[[], object]] = {
     "python": tree_sitter_python.language,
@@ -27,6 +33,12 @@ _GRAMMARS: dict[str, Callable[[], object]] = {
     "c": tree_sitter_c.language,
     "cpp": tree_sitter_cpp.language,
     "go": tree_sitter_go.language,
+    "php": tree_sitter_php.language_php,  # PHP mixed with HTML; language_php_only needs no <?php
+    "ruby": tree_sitter_ruby.language,
+    "rust": tree_sitter_rust.language,
+    "csharp": tree_sitter_c_sharp.language,
+    "yaml": tree_sitter_yaml.language,
+    "hcl": tree_sitter_hcl.language,
 }
 LANGUAGES = tuple(_GRAMMARS)
 

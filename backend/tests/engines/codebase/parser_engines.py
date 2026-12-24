@@ -3,6 +3,7 @@ this module by name (`tests.engines.codebase.parser_engines`), so it must not im
 the database layer."""
 
 import json
+import os
 import resource
 import sys
 import time
@@ -10,14 +11,21 @@ import time
 from tervon.engines import registry
 from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severity
 from tervon.engines.codebase import CodebaseEngine
-from tervon.engines.codebase.parsers import LANGUAGES, parse
+from tervon.engines.codebase.parsers import LANGUAGES, get_parser, parse, parse_bounded
 from tervon.intake.types import InputType
-from tests.engines.codebase.sources import HELLO, NESTED
+from tests.engines.codebase.sources import HELLO, NESTED, REALISTIC_SIZES, UNITS, realistic
 
 
 def _peak_rss_bytes() -> int:
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak if sys.platform == "darwin" else peak * 1024  # Linux reports KiB
+
+
+def _resident_bytes() -> int | None:
+    if not os.path.exists("/proc/self/statm"):
+        return None
+    with open("/proc/self/statm", "rb") as f:
+        return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
 
 
 def _result(evidence: str) -> EngineResult:
@@ -68,6 +76,35 @@ class ParseBig(_Base):
         return _result(json.dumps(stats))
 
 
+class ParseRealistic(_Base):
+    """Creates every parser, then parses the synthetic realistic files of each new language
+    through parse_bounded (twice each); reports microseconds per byte, Nones and the resident
+    size (ru_maxrss is no use here: Linux carries the parent's peak across fork and exec)."""
+
+    name = "t_parse_realistic"
+
+    def analyze(self, item: AnalysisInput) -> EngineResult:
+        for language in LANGUAGES:
+            get_parser(language)
+        out: dict[str, object] = {"rss_loaded": _resident_bytes()}
+        for language in UNITS:
+            us, nones, errors, total = [], 0, 0, 0
+            for size in REALISTIC_SIZES:
+                source = realistic(language, size)
+                best = float("inf")
+                for _ in range(2):  # the faster of two, so a pause of this process is not counted
+                    t1 = time.perf_counter()
+                    tree = parse_bounded(language, source, 20.0, lambda: False)
+                    best = min(best, time.perf_counter() - t1)
+                    nones += tree is None
+                    errors += tree is not None and tree.root_node.has_error
+                us.append(best / len(source) * 1e6)
+                total += len(source)
+            out[language] = {"us": us, "nones": nones, "errors": errors, "bytes": total}
+        out["rss_end"] = _resident_bytes()
+        return _result(json.dumps(out))
+
+
 class CodebaseMeasured(_Base):
     """Runs the real codebase engine; reports its seconds, this child's peak RSS, the
     findings (rule id to evidence) and the number of indicators."""
@@ -86,6 +123,6 @@ class CodebaseMeasured(_Base):
         return _result(json.dumps(stats))
 
 
-for _engine in (ParseAll(), ParseBig(), CodebaseMeasured()):
+for _engine in (ParseAll(), ParseBig(), ParseRealistic(), CodebaseMeasured()):
     if not registry.is_registered(_engine.name):
         registry.register(_engine)

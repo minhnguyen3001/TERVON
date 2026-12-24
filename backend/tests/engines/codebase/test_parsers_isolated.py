@@ -10,10 +10,10 @@ from typing import Any
 import pytest
 
 from tervon.engines.base import AnalysisInput
-from tervon.engines.codebase.parsers import LANGUAGES, get_parser, parse
+from tervon.engines.codebase.parsers import _MAX_US_PER_BYTE, LANGUAGES, get_parser, parse
 from tervon.intake.types import InputType
 from tervon.workers.isolation import EngineCrashed, run_isolated
-from tests.engines.codebase.sources import DEPTH, HELLO, NESTED
+from tests.engines.codebase.sources import DEPTH, HELLO, NESTED, REALISTIC_SIZES, UNITS
 
 HELPERS = ("tests.engines.codebase.parser_engines",)
 MB = 1_000_000
@@ -25,6 +25,12 @@ EXPECTED_ROOT = {
     "c": "translation_unit",
     "cpp": "translation_unit",
     "go": "source_file",
+    "php": "program",
+    "ruby": "program",
+    "rust": "source_file",
+    "csharp": "compilation_unit",
+    "yaml": "stream",
+    "hcl": "config_file",
 }
 linux_only = pytest.mark.skipif(
     sys.platform != "linux", reason="strict isolation and RLIMIT_AS are only enforced on Linux"
@@ -47,12 +53,18 @@ def test_each_language_parses_a_hello_world(language: str) -> None:
     assert root.end_byte == len(HELLO[language])
 
 
+def test_php_parses_html_mixed_with_php() -> None:
+    root = parse("php", b"<html><b>x</b><?php echo 1; ?></html>\n").root_node
+    assert (root.type, root.has_error) == ("program", False)
+    assert root.children[0].type == "text"  # HTML before <?php is text, not an error
+
+
 def test_parser_is_cached_and_unknown_language_raises() -> None:
     assert get_parser("go") is get_parser("go")
     with pytest.raises(ValueError):
         get_parser("cobol")
     with pytest.raises(ValueError):
-        parse("ruby", b"puts 1")
+        parse("cobol", b"DISPLAY 1.")
 
 
 @pytest.mark.parametrize("language", sorted(EXPECTED_ROOT))
@@ -69,6 +81,27 @@ def test_parse_runs_in_strict_child() -> None:
     out = json.loads(result.findings[0].evidence)
     for language, root in EXPECTED_ROOT.items():
         assert out[language] == [root, False, [2 * DEPTH] * len(NESTED)]
+
+
+def test_realistic_files_of_new_grammars_parse_under_the_cost_limit() -> None:
+    # About 50 synthetic realistic files per new grammar, 5-200 KB, through parse_bounded in the
+    # strict child (in-process timing elsewhere). _MAX_US_PER_BYTE stays 1.5 us/byte.
+    result = run_isolated(
+        "t_parse_realistic", _item(b""), 120, 512 * MB, MODE, extra_modules=HELPERS
+    )
+    out = json.loads(result.findings[0].evidence)
+    rss = [None if v is None else f"{v / MB:.1f} MB" for v in (out["rss_loaded"], out["rss_end"])]
+    print(f"\n[measured] {sys.platform} mode={MODE}, {len(LANGUAGES)} parsers, resident {rss}")
+    for language in UNITS:
+        stats = out[language]
+        us = sorted(stats["us"])
+        print(
+            f"[measured] {language}: {len(us)} files, {stats['bytes']} B, us/byte median "
+            f"{us[len(us) // 2]:.3f} max {us[-1]:.3f}, None {stats['nones']}, "
+            f"errors {stats['errors']}"
+        )
+        assert (stats["nones"], stats["errors"], len(us)) == (0, 0, len(REALISTIC_SIZES))
+        assert us[-1] < _MAX_US_PER_BYTE
 
 
 def _single_line_js(size_mb: int) -> bytes:

@@ -349,9 +349,9 @@ def _worst_case_repository() -> bytes:
     # Java file and 998 files of about 49 KB of repeated source across all languages.
     unit = b"var a=[1,2,3].map(function(x){return x*2});"
     files = {"repo/web/dense.js": unit * (MB // len(unit))}
-    languages = sorted(HELLO)
     ext = {"python": "py", "javascript": "js", "typescript": "ts", "java": "java", "c": "c"}
     ext |= {"cpp": "cpp", "go": "go"}
+    languages = sorted(ext)
     files["repo/src/hostile.java"] = HOSTILE["X.java"]
     for i in range(998):
         language = languages[i % len(languages)]
