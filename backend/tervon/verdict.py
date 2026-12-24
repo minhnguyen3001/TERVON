@@ -53,6 +53,8 @@ _CODE_DID_NOT_CHECK = (
     "Values followed across lines, functions or files",
     "Renamed or indirect calls, star, relative, Java static and Go dot imports",
     "C and C++ macros (not expanded) and calls through function pointers",
+    "Cookie, cross-origin, TLS, token and listen settings left at a library's default or set "
+    "outside the code (only values written out in the call, object or annotation are read)",
 )
 SKIPPED = "Parts of this input that were past a size or nesting limit"
 SKIP_RULES = ("email.truncated", "engine.truncated", "code.truncated")

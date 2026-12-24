@@ -298,3 +298,20 @@ def test_a_file_stopped_by_both_scans_is_counted_once() -> None:
     findings = {f.rule_id: f for f in CodebaseEngine().analyze(item).findings}
     assert findings["net.cleartext_url"].line_start == 2
     assert findings["code.truncated"].evidence == "Skipped: long_line 1, too_deep 1"  # not 2
+
+
+def test_cleartext_url_in_test_folders_is_info_and_does_not_make_review() -> None:
+    data = b'MIRROR = "ftp://files.acme-corp.io/pub"\n'
+    item = AnalysisInput(InputType.REPOSITORY, "r.zip", _zip({"tests/fixtures/m.py": data}), ())
+    findings = [f for f in CodebaseEngine().analyze(item).findings if f.rule_id != "code.inventory"]
+    assert [(f.rule_id, f.severity) for f in findings] == [
+        ("net.cleartext_url.test_path", Severity.INFO)
+    ]
+    assert verdict([("codebase", f.severity.value) for f in findings], "repository") == (
+        "no_rule_matched"
+    )
+    twin = RULES["net.cleartext_url.test_path"]
+    assert twin.cwe == RULES["net.cleartext_url"].cwe and "test, fixture" in twin.plain
+    item = AnalysisInput(InputType.REPOSITORY, "r.zip", _zip({"src/m.py": data}), ())
+    found = {f.rule_id for f in CodebaseEngine().analyze(item).findings}
+    assert "net.cleartext_url" in found  # outside test folders it stays LOW

@@ -36,7 +36,16 @@ from functools import lru_cache, partial
 import tree_sitter
 
 from tervon.engines.codebase.budget import Budget, SkipReason
-from tervon.engines.codebase.patterns import Node, PatternRule, Resolve, run_rules
+from tervon.engines.codebase.patterns import (
+    Exempt,
+    Node,
+    PatternRule,
+    Resolve,
+    kind_exempt,
+    named_items,
+    run_rules,
+    text,
+)
 from tervon.engines.codebase.secrets import RawHit
 
 _WALK = 2000  # tree levels or block items looked at; past it the match is counted as rule_cap
@@ -163,6 +172,118 @@ _TRUST = "\n".join(
     )
 )
 _RANDOM = _created("Random", "java.util") + "\n" + _invoke("random current")
+
+
+def _quoted(values: str) -> str:
+    return " ".join(f'"{v}"' for v in values.split())
+
+
+_BIND = (
+    "(object_creation_expression type: (_) @t arguments: (argument_list . (string_literal"
+    ' (string_fragment) @v)) (#any-of? @t "InetSocketAddress" "java.net.InetSocketAddress")'
+    ' (#any-of? @v "0.0.0.0" "::")) @hit'
+)
+_ORIGIN_METHODS = _quoted(
+    "allowedOrigins allowedOriginPatterns addAllowedOrigin addAllowedOriginPattern"
+)
+_CORS = "\n".join(
+    (
+        '(annotation name: (_) @n arguments: (annotation_argument_list) (#any-of? @n "CrossOrigin"'
+        ' "org.springframework.web.bind.annotation.CrossOrigin")) @hit',
+        "(method_invocation name: (identifier) @m arguments: (argument_list (string_literal"
+        f' (string_fragment) @v)) (#any-of? @m {_ORIGIN_METHODS}) (#eq? @v "*")) @hit',
+    )
+)
+_CORS_ALONE = (
+    _CORS + "\n(method_invocation name: (identifier) @m arguments: (argument_list . (string_literal"
+    " (string_fragment) @k) . (string_literal (string_fragment) @v) .)"
+    ' (#any-of? @m "setHeader" "addHeader")'
+    ' (#match? @k "^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Oo]rigin$") (#eq? @v "*")) @hit'
+)
+_ORIGIN_KEYS = {b"origins", b"value", b"originPatterns"}
+_STAR = (b'"*"',)
+
+
+def _star_value(node: Node | None, source: bytes, budget: Budget) -> bool:
+    """`"*"`, or an array of values with a `"*"` item (one level)."""
+    if node is not None and node.type == "element_value_array_initializer":
+        return any(text(n, source) in _STAR for n in named_items(node, budget))
+    return node is not None and text(node, source) in _STAR
+
+
+def _credentials_chain(root: Node, budget: Budget, hit: Node, source: bytes) -> bool | None:
+    """Whether `.allowCredentials(true)` is called later in the same call chain as `hit` (an
+    ancestor whose object holds it), found going down from the root; None past the walk."""
+    node: Node | None = root
+    for _ in range(_WALK):
+        if node is None or node == hit:
+            return False
+        child = node.child_with_descendant(hit)
+        if (
+            node.type == "method_invocation"
+            and child == node.child_by_field_name("object")
+            and text(node.child_by_field_name("name") or node, source) == b"allowCredentials"
+            and text(node.child_by_field_name("arguments") or node, source).replace(b" ", b"")
+            == b"(true)"
+        ):
+            return True
+        node = child
+    budget.skip(SkipReason.RULE_CAP)  # nested past the walk: not reported, counted
+    return None
+
+
+def _cors_kind(root: Node, budget: Budget, hit: Node, source: bytes) -> int:
+    """0: no origin of "*" (or past the walk); 1: "*" alone; 2: "*" with allowCredentials true
+    in the same annotation or call chain. A header is "*" alone."""
+    if hit.type == "annotation":
+        star = credentials = False
+        for arg in named_items(hit.child_by_field_name("arguments"), budget):
+            if arg.type != "element_value_pair":
+                star = star or _star_value(arg, source, budget)
+                continue
+            key = text(arg.child_by_field_name("key") or arg, source)
+            value = arg.child_by_field_name("value")
+            star = star or (key in _ORIGIN_KEYS and _star_value(value, source, budget))
+            credentials = credentials or (
+                key == b"allowCredentials"
+                and value is not None
+                and text(value, source) == b'"true"'
+            )
+        return 0 if not star else 2 if credentials else 1
+    name = text(hit.child_by_field_name("name") or hit, source)
+    if name in (b"setHeader", b"addHeader"):
+        return 1
+    found = _credentials_chain(root, budget, hit, source)
+    return 0 if found is None else 2 if found else 1
+
+
+_OLD_TLS = '(#match? @v "^(TLSv1|TLSv1\\.1|SSLv3|SSLv2|SSLv2Hello)$")'
+_TLS_OLD = "\n".join(
+    (
+        _invoke(
+            "getInstance",
+            "arguments: (argument_list . (string_literal (string_fragment) @v))" + " " + _OLD_TLS,
+        ),
+        "(method_invocation name: (identifier) @m arguments: (argument_list"
+        " (array_creation_expression value: (array_initializer (string_literal (string_fragment)"
+        f' @v)))) (#eq? @m "setEnabledProtocols") {_OLD_TLS}) @hit',
+    )
+)
+_COOKIE = (
+    "(method_invocation name: (identifier) @m arguments: (argument_list . (false) .)"
+    ' (#any-of? @m "setSecure" "setHttpOnly" "secure" "httpOnly")) @hit'
+)
+_JWT = "\n".join(
+    (
+        "(method_invocation name: (identifier) @m (#any-of? @m"
+        ' "parseUnsecuredClaims" "parseUnsecuredContent" "parseClaimsJwt" "parsePlaintextJwt"'
+        ' "unsecured")) @hit',
+        "(method_invocation object: (identifier) @o name: (identifier) @m"
+        ' (#eq? @o "Algorithm") (#eq? @m "none")) @hit',
+    )
+)
+_CORS_HIGH = "java.cors_any_origin_credentials"
+_CORS_LOW = "java.cors_any_origin"
 
 
 def _items(block: Node | None, budget: Budget) -> list[Node] | None:
@@ -305,13 +426,45 @@ RULES = (
         words=("Random", "random"),
         callee_optional=True,  # `new Random()` has no callee
     ),
+    PatternRule("java.bind_all_interfaces", "java", _BIND, words=("0.0.0.0", '"::"')),
+    PatternRule(_CORS_HIGH, "java", _CORS, words=("allowCredentials",)),
+    PatternRule(
+        _CORS_LOW,
+        "java",
+        _CORS_ALONE,
+        words=("CrossOrigin", "llowedOrigin", "ccess-Control-Allow-Origin"),
+    ),
+    PatternRule(
+        "java.tls_old_version",
+        "java",
+        _TLS_OLD,
+        _class("SSLContext", "javax.net.ssl"),
+        words=("SSLContext", "setEnabledProtocols"),
+        callee_optional=True,  # the setEnabledProtocols pattern has no callee
+    ),
+    PatternRule(
+        "java.cookie_insecure",
+        "java",
+        _COOKIE,
+        words=("setSecure", "setHttpOnly", "secure(", "httpOnly("),
+    ),
+    PatternRule(
+        "java.jwt_no_verify",
+        "java",
+        _JWT,
+        words=("Unsecured", "unsecured", "parseClaimsJwt", "parsePlaintextJwt", "Algorithm"),
+    ),
 )
 
 
 def scan(tree: tree_sitter.Tree, source: bytes, budget: Budget) -> list[RawHit]:
-    per_file = {  # exempt checks bound to this file's tree and budget
+    cors = partial(_cors_kind, tree.root_node, budget)
+    cache: dict[tuple[int, int], int] = {}  # this file's
+    per_file: dict[str, Exempt] = {  # exempt checks bound to this file's tree and budget
         _XXE_ID: partial(_hardened_scope, tree.root_node, budget, []),
         _TRUST_ID: partial(_trusts_anything, budget),
+        _CORS_HIGH: kind_exempt(cache, cors, 2),
+        _CORS_LOW: kind_exempt(cache, cors, 1),
     }
     rules = [r._replace(exempt=per_file[r.rule_id]) if r.rule_id in per_file else r for r in RULES]
     return run_rules("java", tree, source, rules, budget)

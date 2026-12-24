@@ -108,6 +108,84 @@ CASES = [
     ("go.weak_hash", _go("h := sha1.New()"), _go('e := errors.New("x")')),
     ("go.unsafe_pointer", _go("p := unsafe.Pointer(&a)"), _go("n := unsafe.Sizeof(a)")),
     ("go.unsafe_pointer", _go("var q unsafe.Pointer"), _go("var q uintptr")),
+    (
+        "go.bind_all_interfaces",
+        _go('err := http.ListenAndServe("0.0.0.0:8080", nil)'),
+        _go('err := http.ListenAndServe("127.0.0.1:8080", nil)'),
+    ),
+    (
+        "go.bind_all_interfaces",
+        _go('ln, err := net.Listen("tcp", "[::]:9000")'),
+        _go('ln, err := net.Listen("tcp", ":9000")'),  # also every interface: not written out
+    ),
+    (
+        "go.bind_all_interfaces",
+        _go('srv := &http.Server{Addr: "0.0.0.0:443"}'),
+        _go("srv := &http.Server{Addr: addr}"),
+    ),
+    (
+        "go.cors_any_origin_credentials",
+        _go('h := cors.New(cors.Options{AllowedOrigins: []string{"*"}, AllowCredentials: true})'),
+        _go(
+            'h := cors.New(cors.Options{AllowedOrigins: []string{"https://a.example"}, '
+            "AllowCredentials: true})"
+        ),
+    ),
+    (
+        "go.cors_any_origin_credentials",
+        _go("r.Use(cors.New(cors.Config{AllowAllOrigins: true, AllowCredentials: true}))"),
+        _go("r.Use(cors.New(cors.Config{AllowAllOrigins: false, AllowCredentials: true}))"),
+    ),
+    (
+        "go.cors_any_origin",
+        _go('h := cors.New(cors.Options{AllowedOrigins: []string{"*"}})'),
+        _go("h := cors.New(cors.Options{AllowedOrigins: origins})"),
+    ),
+    (
+        "go.cors_any_origin",
+        _go('w.Header().Set("Access-Control-Allow-Origin", "*")'),
+        _go('w.Header().Set("Access-Control-Allow-Origin", origin)'),
+    ),
+    (
+        "go.tls_old_version",
+        _go("cfg := &tls.Config{MinVersion: tls.VersionTLS10}"),
+        _go("cfg := &tls.Config{MinVersion: tls.VersionTLS12}"),
+    ),
+    (
+        "go.tls_old_version",
+        _go("cfg.MinVersion = tls.VersionTLS11"),
+        _go("cfg.MaxVersion = tls.VersionTLS13"),
+    ),
+    (
+        "go.weak_cipher",
+        _go("b, err := des.NewTripleDESCipher(key)", ("crypto/des",)),
+        _go("b, err := aes.NewCipher(key)", ("crypto/aes",)),
+    ),
+    (
+        "go.weak_cipher",
+        _go("c, err := rc4.NewCipher(key)", ("crypto/rc4",)),
+        _go("c, err := rc4.NewCipher(key)", ('rc4 "example.com/fake/rc4"',)),
+    ),
+    (
+        "go.cookie_insecure",
+        _go('http.SetCookie(w, &http.Cookie{Name: "sid", Value: v, Secure: false})'),
+        _go('http.SetCookie(w, &http.Cookie{Name: "sid", Value: v, Secure: true})'),
+    ),
+    (
+        "go.cookie_insecure",
+        _go('c := http.Cookie{Name: "sid", HttpOnly: false}'),
+        _go('c := http.Cookie{Name: "sid", HttpOnly: true}'),
+    ),
+    (
+        "go.jwt_no_verify",
+        _go("t := jwt.NewWithClaims(jwt.SigningMethodNone, claims)"),
+        _go("t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)"),
+    ),
+    (
+        "go.jwt_no_verify",
+        _go("s, err := t.SignedString(jwt.UnsafeAllowNoneSignatureType)"),
+        _go("s, err := t.SignedString(key)"),
+    ),
 ]
 
 
@@ -154,6 +232,13 @@ def test_every_go_rule_has_cases_and_a_pinned_table_entry() -> None:
         "go.weak_hash": ("CWE-327", Severity.MEDIUM),
         "go.math_rand_secret": ("CWE-338", Severity.MEDIUM),
         "go.unsafe_pointer": ("CWE-119", Severity.LOW),
+        "go.bind_all_interfaces": ("CWE-1327", Severity.INFO),
+        "go.cors_any_origin_credentials": ("CWE-942", Severity.HIGH),
+        "go.cors_any_origin": ("CWE-942", Severity.LOW),
+        "go.tls_old_version": ("CWE-326", Severity.MEDIUM),
+        "go.weak_cipher": ("CWE-327", Severity.MEDIUM),
+        "go.cookie_insecure": ("CWE-614", Severity.MEDIUM),
+        "go.jwt_no_verify": ("CWE-347", Severity.HIGH),
     }
     assert {i: (RULES[i].cwe, RULES[i].severity) for i in ids} == expected
     assert {rule.language for rule in GO_RULES} == {"go"}
@@ -356,3 +441,36 @@ def test_engine_runs_go_rules_on_go_files() -> None:
     assert all(f.confidence is None for f in findings)
     found = sorted((f.rule_id, f.file_path, f.line_start) for f in findings if f.line_start)
     assert found == [("go.weak_hash", "a.go", 3), ("go.weak_hash", "cmd/b_test.go", 3)]
+
+
+NETWORK_NOT_FIRING = [
+    _go('conn, err := net.Dial("tcp", "0.0.0.0:80")'),  # dial, not listen
+    _go('x := "0.0.0.0:80"'),
+    _go('h := cors.New(cors.Options{AllowedHeaders: []string{"*"}, AllowCredentials: true})'),
+    _go('h := other.Options{AllowedOrigins: []string{"*"}}'),
+    _go('w.Header().Set("Content-Type", "*")'),
+    _go("v := tls.VersionTLS10"),  # not a minimum
+    _go("cfg := &tls.Config{MaxVersion: tls.VersionTLS11}"),
+    _go('c := http.Cookie{Name: "sid", Secure: secure}'),
+    _go("o := sessions.Options{Secure: false}"),  # not an http.Cookie: not reported
+    _go("m := jwt.SigningMethodRS256"),
+]
+
+
+@pytest.mark.parametrize("source", NETWORK_NOT_FIRING)
+def test_network_probes_do_not_fire(source: str) -> None:
+    assert _scan(source) == []
+
+
+def test_cors_with_credentials_is_one_high_finding_not_two() -> None:
+    source = _go('h := cors.Options{AllowCredentials: true, AllowedOrigins: []string{"x", "*"}}')
+    assert _scan(source) == [("go.cors_any_origin_credentials", 3)]
+
+
+def test_cors_literal_with_many_entries_is_read_once_and_capped() -> None:
+    budget = Budget(60)
+    many = '"a", ' * 5_000
+    source = _go(f'h := cors.Options{{AllowedOrigins: []string{{{many}"*"}}}}')
+    t0 = time.perf_counter()
+    assert _scan(source, budget) == []  # the origin is past the items read
+    assert time.perf_counter() - t0 < 5 and budget.skipped == {"rule_cap": 1}

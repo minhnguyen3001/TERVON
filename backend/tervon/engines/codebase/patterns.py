@@ -50,6 +50,7 @@ MAX_DEPTH = 60_000
 
 Node = tree_sitter.Node
 Resolve = Callable[[str], str]
+Exempt = Callable[[Node, bytes, Resolve], bool]
 
 
 class PatternRule(NamedTuple):
@@ -86,6 +87,45 @@ def _bounded_matches(
     cursor.set_max_start_depth(MAX_DEPTH)
     matches = cursor.matches(node, progress_callback=progress)
     return None if halted else matches
+
+
+ITEMS = 2000  # list items (arguments, pairs, elements) one check reads; the rest are counted
+
+
+def named_items(node: Node | None, budget: Budget) -> list[Node]:
+    """The node's named children other than comments, in one cursor walk. Past ITEMS the rest
+    are not read: counted once as rule_cap (some may hold what the check looks for)."""
+    out: list[Node] = []
+    cursor = node.walk() if node is not None else None
+    more = cursor is not None and cursor.goto_first_child()
+    while more and cursor is not None:
+        child = cursor.node
+        if child is not None and child.is_named and "comment" not in child.type:
+            if len(out) == ITEMS:
+                budget.skip(SkipReason.RULE_CAP)
+                break
+            out.append(child)
+        more = cursor.goto_next_sibling()
+    return out
+
+
+def kind_exempt(
+    cache: dict[tuple[int, int], int], kind: Callable[[Node, bytes], int], want: int
+) -> Exempt:
+    """For two rules on one query (say, any origin with and without credentials): keeps a hit
+    whose kind is `want`. The kind is worked out once per node and file (`cache` is the file's)."""
+
+    def exempt(hit: Node, source: bytes, _resolve: Resolve) -> bool:
+        key = (hit.start_byte, hit.end_byte)
+        if key not in cache:
+            cache[key] = kind(hit, source)
+        return cache[key] != want
+
+    return exempt
+
+
+def text(node: Node, source: bytes) -> bytes:
+    return source[node.start_byte : node.end_byte]
 
 
 def deeper_than(root: Node, limit: int) -> bool:

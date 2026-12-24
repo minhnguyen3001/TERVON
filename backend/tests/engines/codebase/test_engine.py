@@ -397,8 +397,9 @@ def test_worst_case_repository_in_strict_child() -> None:
         )
 
 
-_PY_UNIT = b"""import os, subprocess, yaml, hashlib, tempfile, pickle, requests
-def handler(request, cur, app, url):
+_PY_UNIT = b"""import os, subprocess, yaml, hashlib, tempfile, pickle, requests, ssl, random, jwt
+from Crypto.Cipher import AES
+def handler(request, cur, app, url, resp, key, iv):
     os.system("ls -l")
     eval("1 + 1")
     subprocess.run("ls", shell=True)
@@ -409,8 +410,29 @@ def handler(request, cur, app, url):
     requests.get(url, verify=True)
     app.run(debug=False)
     fd, name = tempfile.mkstemp()
+    app.run(host="127.0.0.1")  # not "::" or 0.0.0.0
+    CORS(app, origins=ORIGINS, supports_credentials=True)
+    resp.headers["Access-Control-Allow-Origin"] = ORIGIN
+    ctx = ssl.create_default_context()  # no PROTOCOL_ or _METHOD constants
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    box = AES.new(key, AES.MODE_GCM, nonce=iv)
+    resp.set_cookie("sid", name, secure=True, httponly=True)  # SECURE, HTTPONLY
+    claims = jwt.decode(request.token, key, ["HS256"], options={"verify_signature": True})
+    n = random.random()
+    etag = hashlib.md5(data, usedforsecurity=False).hexdigest()  # not sha1 or tempfile.mktemp
     return {"ok": True, "items": [x.strip() for x in name.split(",")], "o": obj, "d": digest}
 """
+
+
+def test_python_heavy_unit_is_safe_shaped() -> None:
+    from tervon.engines.codebase.lang_python import RULES as PY_RULES
+    from tervon.engines.codebase.lang_python import scan as scan_py
+    from tervon.engines.codebase.parsers import parse
+
+    tree = parse("python", _PY_UNIT)
+    assert not tree.root_node.has_error
+    assert scan_py(tree, _PY_UNIT, Budget(60)) == []
+    assert all(any(w.encode() in _PY_UNIT for w in rule.words) for rule in PY_RULES if rule.words)
 
 
 def _python_heavy_repository() -> bytes:
@@ -447,10 +469,50 @@ def test_python_heavy_repository_in_strict_child() -> None:
         assert re.fullmatch(r"Skipped: deadline \d+(, finding_cap \d+)?", truncated)
 
 
+def _address_lines(n: int = 68) -> bytes:
+    """`n` lines of string literals that the network rules read (plain http, ftp, telnet and
+    private IP addresses on hosts that are not local)."""
+    forms = (
+        b'BASE_%d = "http://api.acme-corp.io/v1/items"\n',
+        b'MIRROR_%d = "ftp://files.acme-corp.io/pub"\n',
+        b'HOST_%d = "10.0.0.5:8080"\n',
+        b'PANEL_%d = "telnet://192.168.1.20"\n',
+    )
+    return b"".join(forms[i % len(forms)] % i for i in range(n))
+
+
+@linux_only
+def test_literal_heavy_python_repository_in_strict_child() -> None:
+    # The Python-heavy files with 68 address lines each: both the pattern rules and the
+    # string-literal rules read every file (the engine's slowest synthetic case).
+    head = _address_lines()
+    units = _PY_UNIT * ((49_000 - len(head)) // len(_PY_UNIT))
+    files = {f"repo/src/m{i:03d}.py": head + units + b"os.system(cmd)\n" for i in range(1000)}
+    assert 45 * MB < sum(len(d) for d in files.values()) <= 50 * MB
+    t0 = time.perf_counter()
+    result = run_isolated(
+        "t_codebase_measured", _item(_zip(files)), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    seconds = time.perf_counter() - t0
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, literal-heavy Python repository: "
+        f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
+        f"peak RSS {stats['rss_peak'] / MB:.1f} MB, truncated: {truncated}"
+    )
+    assert seconds < 30 and stats["rss_peak"] < 512 * MB
+    # The 300 kept findings are the HIGH os.system ones; the address hits are counted.
+    assert "py.os_system" in stats["findings"]
+    # Many hits per file: past 300 listed and 20 per rule per file, counted. On a slow or
+    # loaded machine the deadline may cut files (counted).
+    assert re.fullmatch(r"Skipped: (deadline \d+, )?finding_cap \d+, rule_cap \d+", truncated)
+
+
 _JS_UNIT = b"""const cp = require('child_process');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
-function handler(req, res, db, el, document) {
+function handler(req, res, db, el, document, app, allowed) {
   const v = eval('1 + 1') + new Function('return 1')();
   setTimeout(() => cp.exec('ls -l'), 10);
   el.innerHTML = '<b>ok</b>';
@@ -460,7 +522,13 @@ function handler(req, res, db, el, document) {
   const opts = { rejectUnauthorized: true, agent: process.env.NODE_TLS_REJECT_UNAUTHORIZED };
   const n = Math.random() * crypto.createHash('sha256').update(String(v)).digest().length;
   const claims = jwt.verify(req.token, req.key, { algorithms: ['HS256'], none: false });
-  return res.json({ v, n, props, opts, claims, d: jwt.decode });
+  app.listen(3000, '127.0.0.1'); // not '::' or 0.0.0.0
+  app.use(cors({ origin: allowed, credentials: true }));
+  res.setHeader('Access-Control-Allow-Origin', allowed);
+  const tlsOpts = { minVersion: 'TLSv1.2', secureProtocol: 'TLS_method' };
+  const box = crypto.createCipheriv('aes-256-gcm', req.key, req.iv);
+  app.use(session({ cookie: { secure: true, httpOnly: true } }));
+  return res.json({ v, n, props, opts, claims, tlsOpts, box, d: jwt.decode });
 }
 """
 
@@ -475,6 +543,7 @@ def _js_heavy_repository() -> bytes:
 
 
 def test_js_heavy_unit_is_safe_shaped() -> None:
+    from tervon.engines.codebase.lang_javascript import RULES as JS_RULES
     from tervon.engines.codebase.lang_javascript import scan as scan_js
     from tervon.engines.codebase.parsers import parse
 
@@ -482,6 +551,7 @@ def test_js_heavy_unit_is_safe_shaped() -> None:
         tree = parse(language, _JS_UNIT)
         assert not tree.root_node.has_error
         assert scan_js(language, tree, _JS_UNIT, Budget(60)) == []
+    assert all(any(w.encode() in _JS_UNIT for w in rule.words) for rule in JS_RULES)
 
 
 @linux_only
@@ -539,6 +609,7 @@ def test_js_match_heavy_files_in_strict_child() -> None:
 
 
 _JAVA_UNIT = b"""// No ObjectInputStream here: any one is reported (no safe-shaped form).
+@CrossOrigin(origins = ORIGIN)
 class Handler implements X509TrustManager, HostnameVerifier {
   private static final Runtime RT = Runtime.getRuntime();
   public void checkServerTrusted(X509Certificate[] c, String a) throws CertificateException {
@@ -558,6 +629,13 @@ class Handler implements X509TrustManager, HostnameVerifier {
     Cipher k = Cipher.getInstance("AES/GCM/NoPadding");
     HttpsURLConnection.setDefaultHostnameVerifier((h, s) -> h.endsWith(".example"));
     int n = new SecureRandom().nextInt() + new ObjectOutputStream(out).hashCode();
+    server.bind(new InetSocketAddress("127.0.0.1", 8080)); // not "::" or 0.0.0.0
+    registry.addMapping("/api").allowedOrigins(ORIGIN).allowCredentials(true);
+    SSLContext t = SSLContext.getInstance("TLSv1.3");
+    socket.setEnabledProtocols(new String[] {"TLSv1.3"});
+    cookie.setSecure(true);
+    cookie.setHttpOnly(true);
+    Object cl = Jwts.parser().verifyWith(k).build().parseSignedClaims(id); // not Algorithm none
     return new DataInputStream(in).readUTF() + d.length + k + n;
   }
 }
@@ -575,15 +653,14 @@ def _java_heavy_repository() -> bytes:
 
 
 def test_java_heavy_unit_is_safe_shaped() -> None:
+    from tervon.engines.codebase.lang_java import RULES as JAVA_RULES
     from tervon.engines.codebase.lang_java import scan as scan_java
     from tervon.engines.codebase.parsers import parse
 
     tree = parse("java", _JAVA_UNIT)
     assert not tree.root_node.has_error
     assert scan_java(tree, _JAVA_UNIT, Budget(60)) == []
-    words = (b"exec", b"execute", b"prepare", b"ObjectInputStream", b"DocumentBuilderFactory")
-    words += (b"MessageDigest", b"Cipher", b"checkServerTrusted", b"SSLSession", b"Random")
-    assert all(w in _JAVA_UNIT for w in words)
+    assert all(any(w.encode() in _JAVA_UNIT for w in rule.words) for rule in JAVA_RULES)
 
 
 @linux_only
@@ -702,6 +779,16 @@ int handle(const char *in, FILE *f, char *out, size_t n, va_list ap) {
   k += system("ls -l") + (popen("ls" " -l", "r") != NULL);
   printf("%s\\n", out); fprintf(f, "%d\\n", k); syslog(LOG_INFO, "%s", out);
   tmpnam_checked(out); tempnam_checked(out); xmktemp(out);
+  /* Not INADDR_ANY or in6addr_any, not SSLv2_, SSLv3_ or TLSv1_ methods, not EVP_des, EVP_rc4,
+     EVP_bf, EVP_cast5, EVP_idea, EVP_seed, _ecb, DES_, RC4 or BF_ ciphers, not MD4, MD4_Init,
+     MD5, MD5_Init, SHA1, SHA1_Init, EVP_md4, EVP_md5 or EVP_sha1, not SSL_VERIFY_NONE. */
+  sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+  SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+  EVP_EncryptInit_ex(e, EVP_aes_256_gcm(), NULL, key, iv);
+  EVP_DigestInit_ex(m, EVP_sha256(), NULL);
+  curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L); curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
   return k;
 }
 """
@@ -802,7 +889,7 @@ import (
 var _ = md5.Size + sha1.Size
 """
 _GO_UNIT = b"""
-func handle(db *sql.DB, in string, n int) error {
+func handle(db *sql.DB, in string, n int, w http.ResponseWriter, origin string) error {
 \tout, err := exec.Command("ls", "-l", in).Output()
 \tif err != nil {
 \t\treturn errors.New("listing failed")
@@ -815,6 +902,15 @@ func handle(db *sql.DB, in string, n int) error {
 \tcfg.InsecureSkipVerify = false
 \tvar p atomic.Pointer[int]
 \t_ = fmt.Sprintf("%d %v %v %d %v", len(out), rows, cfg, unsafe.Sizeof(n), &p)
+\t// Not "0.0.0.0: or "[::]: addresses, VersionTLS10, VersionTLS11 or VersionSSL30, crypto/des
+\t// or crypto/rc4 ciphers, SigningMethodNone or UnsafeAllowNoneSignatureType.
+\t_ = http.ListenAndServe("127.0.0.1:8080", nil)
+\t_ = cors.New(cors.Options{AllowedOrigins: origins, AllowCredentials: true})
+\tw.Header().Set("Access-Control-Allow-Origin", origin)
+\tcfg.MinVersion = tls.VersionTLS12
+\tblock, _ := aes.NewCipher(in)
+\thttp.SetCookie(w, &http.Cookie{Name: "sid", Value: in, Secure: true, HttpOnly: true})
+\t_ = jwt.NewWithClaims(jwt.SigningMethodHS256, block)
 \treturn err
 }
 """

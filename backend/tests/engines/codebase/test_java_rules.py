@@ -185,6 +185,69 @@ CASES = [
         _method("long t = ThreadLocalRandom.current().nextLong();"),
         _method("long t = SecureRandom.getInstanceStrong().nextLong();"),
     ),
+    (
+        "java.bind_all_interfaces",
+        _method('server.bind(new InetSocketAddress("0.0.0.0", 8080));'),
+        _method('server.bind(new InetSocketAddress("127.0.0.1", 8080));'),
+    ),
+    (
+        "java.cors_any_origin_credentials",
+        '@RestController\n@CrossOrigin(origins = "*", allowCredentials = "true")\nclass A {}\n',
+        '@RestController\n@CrossOrigin(origins = "https://a.example", allowCredentials = "true")'
+        "\nclass A {}\n",
+    ),
+    (
+        "java.cors_any_origin_credentials",
+        _method('r.addMapping("/**").allowedOrigins("*").allowCredentials(true);'),
+        _method('r.addMapping("/**").allowedOrigins("https://a.example").allowCredentials(true);'),
+    ),
+    (
+        "java.cors_any_origin",
+        '@RestController\n@CrossOrigin("*")\nclass A {}\n',
+        '@RestController\n@CrossOrigin("https://a.example")\nclass A {}\n',
+    ),
+    (
+        "java.cors_any_origin",
+        _method('r.addMapping("/**").allowedOriginPatterns("*").allowCredentials(false);'),
+        _method('r.addMapping("/**").allowedOriginPatterns("https://*.a.example");'),
+    ),
+    (
+        "java.cors_any_origin",
+        _method('response.setHeader("Access-Control-Allow-Origin", "*");'),
+        _method('response.setHeader("Access-Control-Allow-Origin", origin);'),
+    ),
+    (
+        "java.tls_old_version",
+        _method('SSLContext ctx = SSLContext.getInstance("TLSv1");'),
+        _method('SSLContext ctx = SSLContext.getInstance("TLSv1.3");'),
+    ),
+    (
+        "java.tls_old_version",
+        _method('socket.setEnabledProtocols(new String[] {"TLSv1.2", "TLSv1.1"});'),
+        _method('socket.setEnabledProtocols(new String[] {"TLSv1.2", "TLSv1.3"});'),
+    ),
+    (
+        "java.cookie_insecure",
+        _method("cookie.setSecure(false);"),
+        _method("cookie.setSecure(true);"),
+    ),
+    (
+        "java.cookie_insecure",
+        _method('ResponseCookie c = ResponseCookie.from("sid", v).httpOnly(false).build();'),
+        _method('ResponseCookie c = ResponseCookie.from("sid", v).httpOnly(true).build();'),
+    ),
+    (
+        "java.jwt_no_verify",
+        _method("Claims c = Jwts.parser().build().parseUnsecuredClaims(t).getPayload();"),
+        _method(
+            "Claims c = Jwts.parser().verifyWith(k).build().parseSignedClaims(t).getPayload();"
+        ),
+    ),
+    (
+        "java.jwt_no_verify",
+        _method('String t = JWT.create().withIssuer("a").sign(Algorithm.none());'),
+        _method('String t = JWT.create().withIssuer("a").sign(Algorithm.HMAC256(k));'),
+    ),
 ]
 
 
@@ -208,6 +271,12 @@ def test_every_java_rule_has_cases_and_a_pinned_table_entry() -> None:
         "java.weak_cipher": ("CWE-327", Severity.HIGH),
         "java.trust_all_certs": ("CWE-295", Severity.HIGH),
         "java.insecure_random": ("CWE-338", Severity.LOW),
+        "java.bind_all_interfaces": ("CWE-1327", Severity.INFO),
+        "java.cors_any_origin_credentials": ("CWE-942", Severity.HIGH),
+        "java.cors_any_origin": ("CWE-942", Severity.LOW),
+        "java.tls_old_version": ("CWE-326", Severity.MEDIUM),
+        "java.cookie_insecure": ("CWE-614", Severity.MEDIUM),
+        "java.jwt_no_verify": ("CWE-347", Severity.HIGH),
     }
     assert {i: (RULES[i].cwe, RULES[i].severity) for i in ids} == expected
     assert {rule.language for rule in JAVA_RULES} == {"java"}
@@ -548,3 +617,80 @@ def test_every_test_twin_has_a_pinned_table_entry() -> None:
     from tervon.engines.codebase.secrets import TEST_SUFFIX
 
     assert _TEST_TWINS and all(f"{i}{TEST_SUFFIX}" in RULES for i in _TEST_TWINS)
+
+
+NETWORK_DETECTED = [
+    (
+        '@CrossOrigin(\n  allowCredentials = "true", originPatterns = {"*"})\nclass A {}\n',
+        "java.cors_any_origin_credentials",
+        1,
+    ),
+    ('@CrossOrigin(value = {"https://a.example", "*"})\nclass A {}\n', "java.cors_any_origin", 1),
+    (
+        _method(
+            'r.addMapping("/**")\n  .allowedOrigins("*")\n  .allowedMethods("GET")\n'
+            "  .allowCredentials(true);"
+        ),
+        "java.cors_any_origin_credentials",
+        2,
+    ),  # the chain's first line
+    (_method('config.addAllowedOrigin("*");'), "java.cors_any_origin", 2),
+    (_method('SSLContext.getInstance("SSLv3", provider);'), "java.tls_old_version", 2),
+    (_method("Jwts.parser().unsecured().build();"), "java.jwt_no_verify", 2),
+    (_method("Jwts.parser().setSigningKey(k).parseClaimsJwt(t);"), "java.jwt_no_verify", 2),
+    (
+        _method('server.bind(new java.net.InetSocketAddress("::", 80));'),
+        "java.bind_all_interfaces",
+        2,
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "rule_id", "line"), NETWORK_DETECTED)
+def test_network_near_misses_are_detected(source: str, rule_id: str, line: int) -> None:
+    assert _scan(source) == [(rule_id, line)]
+
+
+NETWORK_NOT_FIRING = [
+    _method('new InetSocketAddress("localhost", 80);'),
+    _method("new InetSocketAddress(8080);"),  # every interface by default: not written out
+    "@CrossOrigin\nclass A {}\n",  # Spring's default: not reported
+    '@CrossOrigin(origins = "https://*.a.example")\nclass A {}\n',
+    _method('x.allowedHeaders("*");'),
+    _method('response.setHeader("Access-Control-Allow-Headers", "*");'),
+    _method('SSLContext.getInstance("TLS");'),
+    _method('KeyStore.getInstance("TLSv1");'),
+    _method('socket.setEnabledProtocols(new String[] {"TLSv1.3"});'),
+    _method("cookie.setSecure(isProd);"),
+    _method("cookie.setMaxAge(0);"),
+    _method("Jwts.parser().verifyWith(k).build().parseSignedClaims(t);"),
+    _method("Algorithm a = Algorithm.RSA256(pub, null);"),
+]
+
+
+@pytest.mark.parametrize("source", NETWORK_NOT_FIRING)
+def test_network_probes_do_not_fire(source: str) -> None:
+    assert _scan(source) == []
+
+
+def test_cors_with_credentials_is_one_high_finding_not_two() -> None:
+    source = _method('r.addMapping("/**").allowedOrigins("*").allowCredentials(true);')
+    assert _scan(source) == [("java.cors_any_origin_credentials", 2)]
+    annotation = '@CrossOrigin(origins = "*", allowCredentials = "true")\nclass A {}\n'
+    assert _scan(annotation) == [("java.cors_any_origin_credentials", 1)]
+
+
+def test_cors_annotation_with_many_values_is_read_once_and_capped() -> None:
+    budget = Budget(60)
+    source = "@CrossOrigin(origins = {" + '"a", ' * 5_000 + '"*"})\nclass A {}\n'
+    t0 = time.perf_counter()
+    assert _scan(source, budget) == []  # the origin is past the items read
+    assert time.perf_counter() - t0 < 5 and budget.skipped == {"rule_cap": 1}
+
+
+def test_cors_chain_deep_in_a_tree_is_counted() -> None:
+    nest = "new Object() { void m() { "
+    deep = nest * 1_100 + 'r.allowedOrigins("*");' + " } };" * 1_100
+    budget = Budget(60)
+    assert _scan(_method(deep), budget) == []  # past the walk: counted, not reported
+    assert budget.skipped == {"rule_cap": 1}

@@ -62,6 +62,58 @@ CASES = [
     ("c.tmpnam_mktemp", _fn("char *t = tmpnam(NULL);"), _fn("FILE *t = tmpfile();")),
     ("c.tmpnam_mktemp", _fn("mktemp(c);"), _fn("int fd = mkstemp(c);")),
     ("c.tmpnam_mktemp", _fn('char *t = tempnam("/tmp", "x");'), _fn("char *t = mkdtemp(c);")),
+    (
+        "c.bind_all_interfaces",
+        _fn("addr.sin_addr.s_addr = htonl(INADDR_ANY);"),
+        _fn("addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);"),
+    ),
+    (
+        "c.bind_all_interfaces",
+        _fn("a6.sin6_addr = in6addr_any;"),
+        _fn("a6.sin6_addr = in6addr_loopback;"),
+    ),
+    (
+        "c.tls_old_version",
+        _fn("SSL_CTX *x = SSL_CTX_new(TLSv1_method());"),
+        _fn("SSL_CTX *x = SSL_CTX_new(TLS_method());"),
+    ),
+    (
+        "c.tls_old_version",
+        _fn("SSL_CTX_set_min_proto_version(x, TLS1_1_VERSION);"),
+        _fn("SSL_CTX_set_min_proto_version(x, TLS1_2_VERSION);"),
+    ),
+    (
+        "c.weak_cipher",
+        _fn("EVP_EncryptInit_ex(e, EVP_des_ede3_cbc(), NULL, k, iv);"),
+        _fn("EVP_EncryptInit_ex(e, EVP_aes_256_gcm(), NULL, k, iv);"),
+    ),
+    (
+        "c.weak_cipher",
+        _fn("EVP_EncryptInit_ex(e, EVP_aes_128_ecb(), NULL, k, NULL);"),
+        _fn("EVP_EncryptInit_ex(e, EVP_aes_128_cbc(), NULL, k, iv);"),
+    ),
+    ("c.weak_cipher", _fn("RC4_set_key(&rk, n, k);"), _fn("ChaCha20_ctr32(o, i, n, k, iv);")),
+    ("c.weak_hash", _fn("MD5(data, n, out);"), _fn("SHA256(data, n, out);")),
+    (
+        "c.weak_hash",
+        _fn("EVP_DigestInit_ex(m, EVP_sha1(), NULL);"),
+        _fn("EVP_DigestInit_ex(m, EVP_sha256(), NULL);"),
+    ),
+    (
+        "c.tls_verify_off",
+        _fn("SSL_CTX_set_verify(x, SSL_VERIFY_NONE, NULL);"),
+        _fn("SSL_CTX_set_verify(x, SSL_VERIFY_PEER, NULL);"),
+    ),
+    (
+        "c.tls_verify_off",
+        _fn("curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 0L);"),
+        _fn("curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L);"),
+    ),
+    (
+        "c.tls_verify_off",
+        _fn("curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0);"),
+        _fn("curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);"),
+    ),
 ]
 
 
@@ -85,6 +137,11 @@ def test_every_c_rule_has_cases_and_a_pinned_table_entry() -> None:
         "c.system_popen": ("CWE-78", Severity.HIGH),
         "c.printf_format_string": ("CWE-134", Severity.HIGH),
         "c.tmpnam_mktemp": ("CWE-377", Severity.LOW),
+        "c.bind_all_interfaces": ("CWE-1327", Severity.INFO),
+        "c.tls_old_version": ("CWE-326", Severity.MEDIUM),
+        "c.weak_cipher": ("CWE-327", Severity.MEDIUM),
+        "c.weak_hash": ("CWE-327", Severity.MEDIUM),
+        "c.tls_verify_off": ("CWE-295", Severity.HIGH),
     }
     assert {i: (RULES[i].cwe, RULES[i].severity) for i in ids} == expected
     assert {rule.language for rule in C_RULES} == {"c", "cpp"}
@@ -148,6 +205,13 @@ NOT_FIRING = [
     _fn('fprintf(f, "%s", c); syslog(LOG_ERR, "%m");'),
     _fn('popen(CMD "-l", "r");'),
     "char *gets(char *s);\nint system(const char *c);\n",  # declarations, not calls
+    _fn("int INADDR_ANYTHING = 1;"),
+    _fn("SSL_CTX_new(TLS_client_method()); SSL_CTX_set_min_proto_version(x, v);"),
+    _fn("EVP_EncryptInit_ex(e, EVP_aes_256_cbc(), NULL, k, iv); my_DES_thing(); DESCRIBE(x);"),
+    _fn("SHA1Update(c); md5sum(p); EVP_sha3_256();"),
+    _fn("SSL_CTX_set_verify(x, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, cb);"),
+    _fn("curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, verify);"),
+    _fn("curl_easy_setopt(h, CURLOPT_TIMEOUT, 0L);"),
 ]
 
 

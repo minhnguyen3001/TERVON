@@ -126,6 +126,36 @@ def _rule(
     return PatternRule(rule_id, language, query, exempt=exempt, words=tuple(names.split()))
 
 
+_OLD_METHODS: str = " ".join(
+    f"{v}_{side}method"
+    for v in ("SSLv2", "SSLv3", "TLSv1", "TLSv1_1")
+    for side in ("", "client_", "server_")
+)
+_MIN_PROTO = (
+    "(call_expression function: (identifier) @name arguments: (argument_list . (_) . (identifier)"
+    ' @v .) (#any-of? @name "SSL_CTX_set_min_proto_version" "SSL_set_min_proto_version")'
+    ' (#any-of? @v "SSL3_VERSION" "TLS1_VERSION" "TLS1_1_VERSION")) @hit'
+)
+_WEAK_CIPHER = (
+    "(call_expression function: (identifier) @name (#match? @name"
+    ' "^(EVP_(des|rc4|rc2|bf|cast5|idea|seed)(_[a-z0-9_]*)?|EVP_[a-z0-9_]+_ecb'
+    '|DES_[A-Za-z0-9_]+|RC4|RC4_set_key|BF_[a-z0-9_]+)$")) @hit'
+)
+_CIPHER_WORDS = tuple("EVP_des EVP_rc EVP_bf EVP_cast5 EVP_idea EVP_seed _ecb DES_ RC4 BF_".split())
+_SECOND = "(call_expression function: (identifier) @name arguments: (argument_list . (_) ."
+_TLS_VERIFY = "\n".join(
+    (
+        f"{_SECOND} (identifier) @v) (#any-of? @name"
+        ' "SSL_CTX_set_verify" "SSL_set_verify") (#eq? @v "SSL_VERIFY_NONE")) @hit',
+        f"{_SECOND} (identifier) @o . (number_literal) @z .)"
+        ' (#eq? @name "curl_easy_setopt") (#any-of? @o'
+        ' "CURLOPT_SSL_VERIFYPEER" "CURLOPT_SSL_VERIFYHOST" "CURLOPT_PROXY_SSL_VERIFYPEER"'
+        ' "CURLOPT_PROXY_SSL_VERIFYHOST") (#match? @z "^0[lL]?$")) @hit',
+    )
+)
+_BIND = '((identifier) @hit (#any-of? @hit "INADDR_ANY" "in6addr_any"))'
+
+
 def _rules(language: str) -> tuple[PatternRule, ...]:
     return (
         _rule("c.gets", "gets", language),
@@ -142,6 +172,25 @@ def _rules(language: str) -> tuple[PatternRule, ...]:
             partial(_not_reported, _FORMAT_AT),
         ),
         _rule("c.tmpnam_mktemp", "tmpnam tempnam mktemp", language),
+        PatternRule("c.bind_all_interfaces", language, _BIND, words=("INADDR_ANY", "in6addr_any")),
+        PatternRule(
+            "c.tls_old_version",
+            language,
+            _calls(_OLD_METHODS, language) + "\n" + _MIN_PROTO,
+            words=("v2_", "v3_", "TLSv1_", "_min_proto_version"),
+        ),
+        PatternRule("c.weak_cipher", language, _WEAK_CIPHER, words=_CIPHER_WORDS),
+        _rule(
+            "c.weak_hash",
+            "MD4 MD4_Init MD5 MD5_Init SHA1 SHA1_Init EVP_md4 EVP_md5 EVP_sha1",
+            language,
+        ),
+        PatternRule(
+            "c.tls_verify_off",
+            language,
+            _TLS_VERIFY,
+            words=("SSL_VERIFY_NONE", "SSL_VERIFYPEER", "SSL_VERIFYHOST"),
+        ),
     )
 
 

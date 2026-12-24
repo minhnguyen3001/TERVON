@@ -22,11 +22,14 @@ import tree_sitter
 
 from tervon.engines.codebase.budget import Budget, SkipReason
 from tervon.engines.codebase.patterns import (
+    Exempt,
     Node,
     PatternRule,
     Resolve,
     Resolver,
     full_name,
+    kind_exempt,
+    named_items,
     run_rules,
 )
 from tervon.engines.codebase.secrets import RawHit
@@ -77,6 +80,79 @@ _UNSAFE = "\n".join(
         ' (#eq? @name "Pointer")) @hit @callee',
     )
 )
+
+
+_GO_STRING = "(interpreted_string_literal (interpreted_string_literal_content) @v)"
+_ANY_ADDRESS = r'(#match? @v "^(0\\.0\\.0\\.0|\\[::\\]):")'
+_LISTEN = _quoted("Listen ListenAndServe ListenAndServeTLS ListenPacket ListenTLS")
+_BIND = "\n".join(
+    (
+        "(call_expression function: (selector_expression field: (field_identifier) @name)"
+        f" arguments: (argument_list {_GO_STRING}) (#any-of? @name {_LISTEN}) {_ANY_ADDRESS})"
+        " @hit",
+        f"(keyed_element key: (literal_element (identifier) @k) value: (literal_element"
+        f' {_GO_STRING}) (#eq? @k "Addr") {_ANY_ADDRESS}) @hit',
+    )
+)
+_CORS = (
+    "(composite_literal type: (qualified_type package: (package_identifier) @p name:"
+    ' (type_identifier) @t) body: (literal_value) (#eq? @p "cors") (#any-of? @t "Options"'
+    ' "Config")) @hit'
+)
+_CORS_ALONE = (
+    _CORS + "\n(call_expression function: (selector_expression field: (field_identifier) @m)"
+    f" arguments: (argument_list . {_GO_STRING.replace('@v', '@k')} . {_GO_STRING})"
+    ' (#any-of? @m "Set" "Add" "Header") (#match? @k "^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Oo]rigin$")'
+    ' (#eq? @v "*")) @hit'
+)
+_ORIGIN_KEYS = {b"AllowedOrigins", b"AllowOrigins"}
+
+
+def _cors_kind(budget: Budget, hit: Node, source: bytes) -> int:
+    """0: no origin of "*"; 1: "*" alone; 2: "*" (or AllowAllOrigins: true) with
+    AllowCredentials: true in the same cors.Options or cors.Config literal. A header is "*"
+    alone."""
+    if hit.type != "composite_literal":
+        return 1
+    star = credentials = False
+    for element in named_items(hit.child_by_field_name("body"), budget):
+        key, value = element.child_by_field_name("key"), element.child_by_field_name("value")
+        if element.type != "keyed_element" or key is None or value is None:
+            continue
+        name, inner = _text(key, source), value.named_child(0)
+        if inner is None:
+            continue
+        if name in _ORIGIN_KEYS and inner.type == "composite_literal":
+            items = named_items(inner.child_by_field_name("body"), budget)
+            star = star or any(_text(i, source) == b'"*"' for i in items)
+        star = star or (name == b"AllowAllOrigins" and inner.type == "true")
+        credentials = credentials or (name == b"AllowCredentials" and inner.type == "true")
+    return 0 if not star else 2 if credentials else 1
+
+
+_OLD_TLS = '(#any-of? @v "VersionTLS10" "VersionTLS11" "VersionSSL30")'
+_TLS_OLD = "\n".join(
+    (
+        "(keyed_element key: (literal_element (identifier) @k) value: (literal_element"
+        f' (selector_expression field: (field_identifier) @v)) (#eq? @k "MinVersion") {_OLD_TLS})'
+        " @hit",
+        "(assignment_statement left: (expression_list . (selector_expression field:"
+        " (field_identifier) @k) .) right: (expression_list . (selector_expression field:"
+        f' (field_identifier) @v) .) (#eq? @k "MinVersion") {_OLD_TLS}) @hit',
+    )
+)
+_COOKIE = (
+    "(composite_literal type: (qualified_type package: (package_identifier) @p name:"
+    " (type_identifier) @t) body: (literal_value (keyed_element key: (literal_element"
+    ' (identifier) @k) value: (literal_element (false))) @hit) (#eq? @p "http")'
+    ' (#eq? @t "Cookie") (#any-of? @k "Secure" "HttpOnly"))'
+)
+_JWT = (
+    "(selector_expression field: (field_identifier) @f"
+    ' (#any-of? @f "SigningMethodNone" "UnsafeAllowNoneSignatureType")) @hit'
+)
+_CORS_HIGH = "go.cors_any_origin_credentials"
+_CORS_LOW = "go.cors_any_origin"
 
 
 def _text(node: Node, source: bytes) -> bytes:
@@ -191,6 +267,25 @@ RULES = (
     PatternRule(
         "go.unsafe_pointer", "go", _UNSAFE, frozenset({"unsafe.Pointer"}), words=("Pointer",)
     ),
+    PatternRule("go.bind_all_interfaces", "go", _BIND, words=('"0.0.0.0:', '"[::]:')),
+    PatternRule(_CORS_HIGH, "go", _CORS, words=("AllowCredentials",)),
+    PatternRule(_CORS_LOW, "go", _CORS_ALONE, words=("cors", "ccess-Control-Allow-Origin")),
+    PatternRule(
+        "go.tls_old_version", "go", _TLS_OLD, words=("VersionTLS10", "VersionTLS11", "VersionSSL30")
+    ),
+    PatternRule(
+        "go.weak_cipher",
+        "go",
+        _package_call("NewCipher NewTripleDESCipher"),
+        frozenset(
+            {"crypto/des.NewCipher", "crypto/des.NewTripleDESCipher", "crypto/rc4.NewCipher"}
+        ),
+        words=("crypto/des", "crypto/rc4"),
+    ),
+    PatternRule("go.cookie_insecure", "go", _COOKIE, words=("Cookie",)),
+    PatternRule(
+        "go.jwt_no_verify", "go", _JWT, words=("SigningMethodNone", "UnsafeAllowNoneSignatureType")
+    ),
 )
 
 # An import list is captured whole and walked here, not matched one spec at a time.
@@ -260,8 +355,14 @@ def _imports(
 
 def scan(tree: tree_sitter.Tree, source: bytes, budget: Budget) -> list[RawHit]:
     state = {"crypto": False, "reported": False}  # this file's
-    exempt = partial(_not_first_next_to_crypto, state)
-    rules = [r._replace(exempt=exempt) if r.rule_id == _RAND_ID else r for r in RULES]
+    cors = partial(_cors_kind, budget)
+    cache: dict[tuple[int, int], int] = {}  # this file's
+    per_file: dict[str, Exempt] = {  # exempt checks bound to this file's imports and budget
+        _RAND_ID: partial(_not_first_next_to_crypto, state),
+        _CORS_HIGH: kind_exempt(cache, cors, 2),
+        _CORS_LOW: kind_exempt(cache, cors, 1),
+    }
+    rules = [r._replace(exempt=per_file[r.rule_id]) if r.rule_id in per_file else r for r in RULES]
     return run_rules(
         "go", tree, source, rules, budget, Resolver(_IMPORTS, partial(_imports, budget, state))
     )

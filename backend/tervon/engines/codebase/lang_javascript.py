@@ -24,7 +24,17 @@ from functools import lru_cache, partial
 import tree_sitter
 
 from tervon.engines.codebase.budget import Budget, SkipReason
-from tervon.engines.codebase.patterns import Node, PatternRule, Resolve, Resolver, run_rules
+from tervon.engines.codebase.patterns import (
+    Exempt,
+    Node,
+    PatternRule,
+    Resolve,
+    Resolver,
+    kind_exempt,
+    named_items,
+    run_rules,
+    text,
+)
 from tervon.engines.codebase.secrets import RawHit
 
 _LANGUAGES = ("javascript", "typescript")
@@ -125,6 +135,94 @@ _JWT = "\n".join(
         f' (#eq? @k "algorithm") {_NONE}) @hit',
     )
 )
+_OLD_METHODS = "TLSv1_method TLSv1_1_method SSLv3_method SSLv2_method"
+
+
+def _value(values: str) -> str:
+    quoted = " ".join(f'"{v}"' for v in values.split())
+    return f"(string (string_fragment) @v (#any-of? @v {quoted}))"
+
+
+_ANY_HOST = _value("0.0.0.0 ::")
+_BIND = "\n".join(
+    (
+        f'(call_expression {_CALLEE} arguments: (arguments {_ANY_HOST}) (#eq? @name "listen"))'
+        " @hit",
+        f"(call_expression {_CALLEE} arguments: (arguments (object (pair key: (property_identifier)"
+        f' @k value: {_ANY_HOST}))) (#eq? @name "listen") (#eq? @k "host")) @hit',
+    )
+)
+_CORS_CALL = "\n".join(
+    (
+        f'(call_expression {_CALLEE} arguments: (arguments . (object)) (#eq? @name "cors")) @hit',
+        '(pair key: (property_identifier) @k value: (object) (#eq? @k "cors")) @hit',
+    )
+)
+_ACAO = '"^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Oo]rigin$"'
+_CORS_ALONE = "\n".join(
+    (
+        _CORS_CALL,
+        "(call_expression function: (member_expression property: (property_identifier) @m)"
+        " arguments: (arguments . (string (string_fragment) @k) . (string (string_fragment) @v))"
+        f' (#any-of? @m "setHeader" "header" "set" "append") (#match? @k {_ACAO})'
+        ' (#eq? @v "*")) @hit',
+        "(pair key: (string (string_fragment) @k) value: (string (string_fragment) @v)"
+        f' (#match? @k {_ACAO}) (#eq? @v "*")) @hit',
+    )
+)
+
+
+def _cors_kind(budget: Budget, hit: Node, source: bytes) -> int:
+    """0: no origin of "*" (or true, which echoes any origin); 1: alone; 2: with credentials:
+    true in the same options object. A header is "*" alone."""
+    if hit.type == "call_expression":
+        args = hit.child_by_field_name("arguments")
+        options = args.named_children[0] if args is not None and args.named_child_count else None
+    elif hit.type == "pair":
+        options = hit.child_by_field_name("value")
+    else:
+        return 1
+    if options is None or options.type != "object":
+        return 1  # a header given as strings
+    star = credentials = False
+    for pair in named_items(options, budget):
+        key, value = pair.child_by_field_name("key"), pair.child_by_field_name("value")
+        if pair.type != "pair" or key is None or value is None:
+            continue
+        name = text(key, source).strip(b"'\"")
+        star = star or (name == b"origin" and text(value, source) in (b"'*'", b'"*"', b"true"))
+        credentials = credentials or (name == b"credentials" and value.type == "true")
+    return 0 if not star else 2 if credentials else 1
+
+
+_TLS_OLD = "\n".join(
+    (
+        f"(pair key: (property_identifier) @k value: {_value('TLSv1 TLSv1.1 SSLv3')}"
+        ' (#eq? @k "minVersion")) @hit',
+        f"(pair key: (property_identifier) @k value: {_value(_OLD_METHODS)}"
+        ' (#eq? @k "secureProtocol")) @hit',
+        "(assignment_expression left: (member_expression property: (property_identifier) @k)"
+        f' right: {_value("TLSv1 TLSv1.1 SSLv3")} (#eq? @k "DEFAULT_MIN_VERSION")) @hit',
+    )
+)
+_WEAK_CIPHER = (
+    f"(call_expression {_CALLEE} arguments: (arguments . (string (string_fragment) @v))"
+    ' (#any-of? @name "createCipheriv" "createDecipheriv" "createCipher" "createDecipher")'
+    ' (#match? @v "(?i)^((des|rc2|rc4|bf|blowfish|cast|idea|seed)(-[-a-z0-9]*|[0-9]*)'
+    '|[a-z0-9-]*-ecb)$")) @hit'
+)
+_COOKIE_FLAG = (
+    '(pair key: (property_identifier) @f value: (false) (#any-of? @f "secure" "httpOnly")) @hit'
+)
+_COOKIE = "\n".join(
+    (
+        f'(pair key: (property_identifier) @c value: (object {_COOKIE_FLAG}) (#eq? @c "cookie"))',
+        "(call_expression function: (member_expression property: (property_identifier) @c)"
+        f' arguments: (arguments (object {_COOKIE_FLAG})) (#eq? @c "cookie"))',
+    )
+)
+_CORS_HIGH = "js.cors_any_origin_credentials"
+_CORS_LOW = "js.cors_any_origin"
 _FUNCTIONS = {
     "function_declaration",
     "generator_function_declaration",
@@ -229,6 +327,19 @@ def _rules(language: str) -> tuple[PatternRule, ...]:
             callee_optional=True,  # the `none` option patterns have no callee
             words=("decode", "none"),
         ),
+        PatternRule("js.bind_all_interfaces", language, _BIND, words=("0.0.0.0", "'::'", '"::"')),
+        PatternRule(_CORS_HIGH, language, _CORS_CALL, words=("credentials",)),
+        PatternRule(_CORS_LOW, language, _CORS_ALONE, words=("cors", "ccess-Control-Allow-Origin")),
+        PatternRule(
+            "js.tls_old_version",
+            language,
+            _TLS_OLD,
+            words=("minVersion", "secureProtocol", "DEFAULT_MIN_VERSION"),
+        ),
+        PatternRule(
+            "js.weak_cipher", language, _WEAK_CIPHER, words=("createCipher", "createDecipher")
+        ),
+        PatternRule("js.cookie_insecure", language, _COOKIE, words=("secure", "httpOnly")),
     )
 
 
@@ -304,7 +415,13 @@ def _aliases(budget: Budget, matches: list[dict[str, list[Node]]], source: bytes
 
 
 def scan(language: str, tree: tree_sitter.Tree, source: bytes, budget: Budget) -> list[RawHit]:
-    exempt = partial(_outside_secret_function, tree.root_node, budget)  # this file's root
-    rules = [r._replace(exempt=exempt) if r.rule_id == _RANDOM_ID else r for r in RULES]
+    cors = partial(_cors_kind, budget)
+    cache: dict[tuple[int, int], int] = {}  # this file's
+    per_file: dict[str, Exempt] = {  # exempt checks bound to this file's tree and budget
+        _RANDOM_ID: partial(_outside_secret_function, tree.root_node, budget),
+        _CORS_HIGH: kind_exempt(cache, cors, 2),
+        _CORS_LOW: kind_exempt(cache, cors, 1),
+    }
+    rules = [r._replace(exempt=per_file[r.rule_id]) if r.rule_id in per_file else r for r in RULES]
     resolver = Resolver(_IMPORTS, partial(_aliases, budget))
     return run_rules(language, tree, source, rules, budget, resolver)

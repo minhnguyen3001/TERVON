@@ -265,6 +265,94 @@ RULES |= {
         "Use tempfile.mkstemp or tempfile.NamedTemporaryFile, which create the file at once.",
         "TERVON found an old way of making temporary file names that others can race.",
     ),
+    "py.bind_all_interfaces": _code(
+        Severity.INFO,
+        "CWE-1327",
+        'A server is told to listen on every network interface: host="0.0.0.0" or "::" in a '
+        'call, or bind(("0.0.0.0", port)). Anyone who can reach the machine can then reach '
+        "the service, not only programs on the same machine. It is normal inside containers, "
+        "so this is listed only.",
+        "Listen on 127.0.0.1 unless the service must be reached from other machines, and put "
+        "it behind a firewall or proxy when it must.",
+        "TERVON listed a server set to listen on every network interface.",
+    ),
+    "py.cors_any_origin_credentials": _code(
+        Severity.HIGH,
+        "CWE-942",
+        'A call named CORS, cross_origin, add_middleware or Middleware allows every origin ("*" '
+        "in origins or allow_origins) and also turns on credentials (supports_credentials or "
+        "allow_credentials set to True) in the same call. Then any web site a signed-in user "
+        "visits can send requests with the user's cookies and read the answers (some libraries "
+        "do this by echoing the caller's origin).",
+        "List the exact origins that may call the service, and turn credentials on only for those.",
+        "TERVON found cross-origin access open to every web site with the user's cookies.",
+    ),
+    "py.cors_any_origin": _code(
+        Severity.LOW,
+        "CWE-942",
+        'Cross-origin access is open to every origin: "*" in the origins or allow_origins of a '
+        "call named CORS, cross_origin, add_middleware or Middleware, an "
+        'Access-Control-Allow-Origin header set to "*", or CORS_ALLOW_ALL_ORIGINS or '
+        "CORS_ORIGIN_ALLOW_ALL set to True. Any web site can read the answers; that is fine "
+        "for public data, not for anything private.",
+        "List the exact origins that may call the service, unless the data is public.",
+        "TERVON found cross-origin access open to every web site.",
+    ),
+    "py.tls_old_version": _code(
+        Severity.MEDIUM,
+        "CWE-326",
+        "An old TLS or SSL version is named: ssl.PROTOCOL_SSLv2, PROTOCOL_SSLv3, PROTOCOL_TLSv1 "
+        "or PROTOCOL_TLSv1_1, pyOpenSSL's SSLv2/SSLv3/TLSv1/TLSv1_1 _METHOD, or "
+        "TLSVersion.SSLv3, TLSv1 or TLSv1_1 (for example as minimum_version). These versions "
+        "have known attacks and are turned off by modern clients and servers.",
+        "Use ssl.create_default_context() or PROTOCOL_TLS_CLIENT / PROTOCOL_TLS_SERVER, and "
+        "set minimum_version to TLSVersion.TLSv1_2 or later.",
+        "TERVON found an old, weak TLS or SSL version.",
+    ),
+    "py.weak_cipher": _code(
+        Severity.MEDIUM,
+        "CWE-327",
+        "A weak cipher or mode is used: pycryptodome's DES, DES3, ARC2, ARC4, Blowfish or CAST "
+        "new(...), MODE_ECB, or the cryptography package's TripleDES, ARC4, Blowfish, CAST5, "
+        "IDEA, SEED or modes.ECB. These ciphers are broken or too weak, and ECB shows patterns "
+        "in the data.",
+        "Use AES-GCM or ChaCha20-Poly1305 (for example cryptography's AESGCM) with a new random "
+        "nonce for every message.",
+        "TERVON found a weak or badly configured cipher.",
+    ),
+    "py.cookie_insecure": _code(
+        Severity.MEDIUM,
+        "CWE-614",
+        "A cookie's Secure or HttpOnly flag is turned off: set_cookie(..., secure=False) or "
+        "httponly=False, or SESSION_COOKIE_SECURE, SESSION_COOKIE_HTTPONLY, CSRF_COOKIE_SECURE, "
+        "REMEMBER_COOKIE_SECURE or REMEMBER_COOKIE_HTTPONLY set to False. Without Secure the "
+        "cookie is also sent over plain HTTP; without HttpOnly page scripts can read it, so a "
+        "cross-site scripting bug can steal the session (CWE-1004).",
+        "Set Secure and HttpOnly on session and login cookies (secure=True, httponly=True), "
+        "and serve the site over HTTPS.",
+        "TERVON found a cookie with its Secure or HttpOnly protection turned off.",
+    ),
+    "py.jwt_no_verify": _code(
+        Severity.HIGH,
+        "CWE-347",
+        'jwt.decode (PyJWT, or python-jose\'s jwt) is called with options={"verify_signature": '
+        'False} or algorithms=["none"]. The token\'s signature is then not checked, so anyone '
+        "can write a token that is accepted.",
+        "Verify every token: pass the key and a fixed list of the algorithms you use, and never "
+        "turn verify_signature off or allow 'none'.",
+        "TERVON found a JSON Web Token read without checking its signature.",
+    ),
+    "py.insecure_random": _code(
+        Severity.MEDIUM,
+        "CWE-338",
+        "A random module function (random, randint, randrange, choice, choices, getrandbits, "
+        "sample, uniform or randbytes) is called inside a function whose name contains token, "
+        "secret, passw, nonce, salt or api_key / apikey. The random module is predictable and "
+        "must not make secrets.",
+        "Use the secrets module (secrets.token_urlsafe, secrets.choice) or os.urandom.",
+        "TERVON found a predictable random number used where the name suggests a token, "
+        "secret or password.",
+    ),
 }
 
 RULES |= {
@@ -366,6 +454,70 @@ RULES |= {
         "'none'.",
         "TERVON found jwt.decode, which reads a JSON Web Token without checking its signature, "
         "in a file with no verify call, or an algorithm option set to 'none'.",
+    ),
+    "js.bind_all_interfaces": _js(
+        Severity.INFO,
+        "CWE-1327",
+        "listen(...) is given the host '0.0.0.0' or '::' (as an argument, or as host in an "
+        "options object), so the server listens on every network interface. Anyone who can "
+        "reach the machine can then reach the service. It is normal inside containers, so this "
+        "is listed only.",
+        "Listen on 127.0.0.1 unless the service must be reached from other machines, and put "
+        "it behind a firewall or proxy when it must.",
+        "TERVON listed a server set to listen on every network interface.",
+    ),
+    "js.cors_any_origin_credentials": _js(
+        Severity.HIGH,
+        "CWE-942",
+        "cors(...) (or a cors option object) allows every origin (origin: '*', or origin: true, "
+        "which echoes the caller's origin) and also sets credentials: true in the same object. "
+        "Then any web site a signed-in user visits can send requests with the user's cookies "
+        "and read the answers.",
+        "List the exact origins that may call the service, and turn credentials on only for those.",
+        "TERVON found cross-origin access open to every web site with the user's cookies.",
+    ),
+    "js.cors_any_origin": _js(
+        Severity.LOW,
+        "CWE-942",
+        "Cross-origin access is open to every origin: cors(...) or a cors option object with "
+        "origin: '*' or origin: true, an Access-Control-Allow-Origin header set to '*' with "
+        "setHeader, header, set or append, or a headers object with that value. Any web site "
+        "can read the answers; that is fine for public data, not for anything private. "
+        "cors() with no options (which also allows every origin) is not reported.",
+        "List the exact origins that may call the service, unless the data is public.",
+        "TERVON found cross-origin access open to every web site.",
+    ),
+    "js.tls_old_version": _js(
+        Severity.MEDIUM,
+        "CWE-326",
+        "An old TLS or SSL version is set: minVersion 'TLSv1', 'TLSv1.1' or 'SSLv3', "
+        "secureProtocol 'TLSv1_method', 'TLSv1_1_method', 'SSLv3_method' or 'SSLv2_method', or "
+        "tls.DEFAULT_MIN_VERSION set to one of those versions. These versions have known "
+        "attacks and are turned off by modern clients and servers.",
+        "Remove the setting (Node's default minimum is TLS 1.2) or set minVersion: 'TLSv1.2' or "
+        "later.",
+        "TERVON found an old, weak TLS or SSL version.",
+    ),
+    "js.weak_cipher": _js(
+        Severity.MEDIUM,
+        "CWE-327",
+        "createCipheriv, createDecipheriv, createCipher or createDecipher is called with a weak "
+        "cipher named in the call (DES, triple DES, RC2, RC4, Blowfish, CAST, IDEA or SEED) or "
+        "an ECB mode (any name ending in -ecb, any case). These ciphers are broken or too weak, "
+        "and ECB shows patterns in the data.",
+        "Use 'aes-256-gcm' or 'chacha20-poly1305' with a new random nonce for every message.",
+        "TERVON found a weak or badly configured cipher.",
+    ),
+    "js.cookie_insecure": _js(
+        Severity.MEDIUM,
+        "CWE-614",
+        "A cookie's secure or httpOnly option is set to false, in a cookie: { ... } object (for "
+        "example express-session) or in the options of res.cookie(...). Without secure the "
+        "cookie is also sent over plain HTTP; without httpOnly page scripts can read it, so a "
+        "cross-site scripting bug can steal the session (CWE-1004).",
+        "Set secure: true and httpOnly: true on session and login cookies, and serve the site "
+        "over HTTPS.",
+        "TERVON found a cookie with its Secure or HttpOnly protection turned off.",
     ),
 }
 
@@ -482,6 +634,75 @@ RULES |= {
     ),
 }
 
+RULES |= {
+    "java.bind_all_interfaces": _java(
+        Severity.INFO,
+        "CWE-1327",
+        'new InetSocketAddress("0.0.0.0", port) or ("::", port) makes a server listen on every '
+        "network interface. Anyone who can reach the machine can then reach the service. It is "
+        "normal inside containers, so this is listed only.",
+        "Listen on 127.0.0.1 unless the service must be reached from other machines, and put "
+        "it behind a firewall or proxy when it must.",
+        "TERVON listed a server set to listen on every network interface.",
+    ),
+    "java.cors_any_origin_credentials": _java(
+        Severity.HIGH,
+        "CWE-942",
+        'Every origin is allowed ("*" in @CrossOrigin origins, value or originPatterns, or in '
+        "allowedOrigins, allowedOriginPatterns, addAllowedOrigin or addAllowedOriginPattern) "
+        'and credentials are turned on in the same annotation (allowCredentials = "true") or '
+        "later in the same call chain (.allowCredentials(true)). Then any web site a signed-in "
+        "user visits can send requests with the user's cookies and read the answers (Spring "
+        'refuses allowedOrigins("*") with credentials at run time; allowedOriginPatterns '
+        "accepts it).",
+        "List the exact origins that may call the service, and turn credentials on only for those.",
+        "TERVON found cross-origin access open to every web site with the user's cookies.",
+    ),
+    "java.cors_any_origin": _java(
+        Severity.LOW,
+        "CWE-942",
+        'Cross-origin access is open to every origin: "*" in @CrossOrigin origins, value or '
+        "originPatterns, in allowedOrigins, allowedOriginPatterns, addAllowedOrigin or "
+        'addAllowedOriginPattern, or an Access-Control-Allow-Origin header set to "*" with '
+        "setHeader or addHeader. Any web site can read the answers; that is fine for public "
+        "data, not for anything private. @CrossOrigin with no origins (which also allows every "
+        "origin) is not reported.",
+        "List the exact origins that may call the service, unless the data is public.",
+        "TERVON found cross-origin access open to every web site.",
+    ),
+    "java.tls_old_version": _java(
+        Severity.MEDIUM,
+        "CWE-326",
+        'SSLContext.getInstance is called with "TLSv1", "TLSv1.1", "SSLv3", "SSLv2" or '
+        '"SSLv2Hello", or one of those is listed in setEnabledProtocols(new String[] {...}). '
+        "These versions have known attacks and are turned off by modern clients and servers.",
+        'Use SSLContext.getInstance("TLSv1.3") or "TLS" and enable only TLSv1.2 and TLSv1.3.',
+        "TERVON found an old, weak TLS or SSL version.",
+    ),
+    "java.cookie_insecure": _java(
+        Severity.MEDIUM,
+        "CWE-614",
+        "setSecure(false) or setHttpOnly(false) (for example on a servlet Cookie), or "
+        "secure(false) or httpOnly(false) (for example on Spring's ResponseCookie builder), is "
+        "called. Without Secure the cookie is also sent over plain HTTP; without HttpOnly page "
+        "scripts can read it, so a cross-site scripting bug can steal the session (CWE-1004).",
+        "Set Secure and HttpOnly to true on session and login cookies, and serve the site over "
+        "HTTPS.",
+        "TERVON found a cookie with its Secure or HttpOnly protection turned off.",
+    ),
+    "java.jwt_no_verify": _java(
+        Severity.HIGH,
+        "CWE-347",
+        "A JSON Web Token library is told to accept tokens without a signature: jjwt's "
+        "unsecured(), parseUnsecuredClaims, parseUnsecuredContent, parseClaimsJwt or "
+        "parsePlaintextJwt, or auth0's Algorithm.none(). Anyone can then write a token that is "
+        "accepted.",
+        "Accept only signed tokens: verify with a key (jjwt verifyWith(key) and "
+        "parseSignedClaims) and a fixed algorithm, never none.",
+        "TERVON found JSON Web Tokens accepted without a signature.",
+    ),
+}
+
 # Under a test, fixture, example or docs folder (patterns hits go through the engine's
 # _TEST_TWINS), one severity lower: there predictable numbers are usually test data.
 RULES["java.insecure_random.test_path"] = RULES["java.insecure_random"]._replace(
@@ -582,6 +803,61 @@ RULES |= {
         "Use mkstemp, mkdtemp or tmpfile, which create the file or folder and open it in one step.",
         "TERVON found a temporary file name made in a way another program can race.",
     ),
+    "c.bind_all_interfaces": _c(
+        Severity.INFO,
+        "CWE-1327",
+        "INADDR_ANY or in6addr_any is used (each line is reported; usually as a socket's "
+        "address before bind), so a server listens on every network interface. Anyone who can "
+        "reach the machine can then reach the service. It is normal for servers and inside "
+        "containers, so this is listed only.",
+        "Bind to INADDR_LOOPBACK (127.0.0.1) unless the service must be reached from other "
+        "machines, and put it behind a firewall when it must.",
+        "TERVON listed a server set to listen on every network interface.",
+    ),
+    "c.tls_old_version": _c(
+        Severity.MEDIUM,
+        "CWE-326",
+        "OpenSSL is set up with an old TLS or SSL version: SSLv2_method, SSLv3_method, "
+        "TLSv1_method or TLSv1_1_method (or their client_ and server_ forms), or "
+        "SSL_CTX_set_min_proto_version / SSL_set_min_proto_version with SSL3_VERSION, "
+        "TLS1_VERSION or TLS1_1_VERSION. These versions have known attacks and are turned off "
+        "by modern clients and servers.",
+        "Use TLS_method, TLS_client_method or TLS_server_method and set the minimum to "
+        "TLS1_2_VERSION or later.",
+        "TERVON found an old, weak TLS or SSL version.",
+    ),
+    "c.weak_cipher": _c(
+        Severity.MEDIUM,
+        "CWE-327",
+        "An OpenSSL weak cipher or mode is called by name: EVP_des_*, EVP_rc4*, EVP_rc2*, "
+        "EVP_bf_*, EVP_cast5_*, EVP_idea_*, EVP_seed_*, any EVP_*_ecb, or the DES_*, RC4, "
+        "RC4_set_key and BF_* functions. These ciphers are broken or too weak, and ECB shows "
+        "patterns in the data.",
+        "Use EVP_aes_256_gcm() or EVP_chacha20_poly1305() with a new random nonce for every "
+        "message.",
+        "TERVON found a weak or badly configured cipher.",
+    ),
+    "c.weak_hash": _c(
+        Severity.MEDIUM,
+        "CWE-327",
+        "MD4, MD4_Init, MD5, MD5_Init, SHA1, SHA1_Init, EVP_md4, EVP_md5 or EVP_sha1 (OpenSSL) "
+        "is called. MD4, MD5 and SHA-1 are broken for security uses such as passwords, "
+        "signatures or integrity checks.",
+        "Use SHA-256 or stronger (EVP_sha256()); for passwords use a password hash such as "
+        "PKCS5_PBKDF2_HMAC, scrypt or argon2.",
+        "TERVON found a weak hash function (MD4, MD5 or SHA-1).",
+    ),
+    "c.tls_verify_off": _c(
+        Severity.HIGH,
+        "CWE-295",
+        "Certificate checks are turned off: SSL_CTX_set_verify or SSL_set_verify with "
+        "SSL_VERIFY_NONE, or curl_easy_setopt with CURLOPT_SSL_VERIFYPEER, "
+        "CURLOPT_SSL_VERIFYHOST or their CURLOPT_PROXY_ forms set to 0. Anyone on the network "
+        "path can then read or change the traffic.",
+        "Use SSL_VERIFY_PEER (with a trust store) and leave curl's VERIFYPEER at 1 and "
+        "VERIFYHOST at 2. For a private certificate authority, load its certificate instead.",
+        "TERVON found a connection that does not check the server's certificate.",
+    ),
 }
 
 
@@ -663,6 +939,78 @@ RULES |= {
         "the unsafe package documentation and keep the code small and reviewed.",
         "TERVON found unsafe.Pointer, which turns off Go's memory checks for that code.",
     ),
+    "go.bind_all_interfaces": _go(
+        Severity.INFO,
+        "CWE-1327",
+        "Listen, ListenAndServe, ListenAndServeTLS, ListenPacket or ListenTLS is given an "
+        'address written as "0.0.0.0:port" or "[::]:port", or a struct field Addr is set to '
+        "one, so the server listens on every network interface. Anyone who can reach the "
+        'machine can then reach the service. ":port" means the same but is not reported; it is '
+        "normal inside containers, so this is listed only.",
+        'Listen on "127.0.0.1:port" unless the service must be reached from other machines, '
+        "and put it behind a firewall or proxy when it must.",
+        "TERVON listed a server set to listen on every network interface.",
+    ),
+    "go.cors_any_origin_credentials": _go(
+        Severity.HIGH,
+        "CWE-942",
+        "A cors.Options or cors.Config literal allows every origin (AllowedOrigins or "
+        'AllowOrigins holding "*", or AllowAllOrigins: true) and also sets AllowCredentials: '
+        "true. Then any web site a signed-in user visits can send requests with the user's "
+        "cookies and read the answers (some libraries do this by echoing the caller's origin).",
+        "List the exact origins that may call the service, and turn credentials on only for those.",
+        "TERVON found cross-origin access open to every web site with the user's cookies.",
+    ),
+    "go.cors_any_origin": _go(
+        Severity.LOW,
+        "CWE-942",
+        "Cross-origin access is open to every origin: a cors.Options or cors.Config literal "
+        'with AllowedOrigins or AllowOrigins holding "*" or AllowAllOrigins: true, or an '
+        'Access-Control-Allow-Origin header set to "*" with Set, Add or Header. Any web site '
+        "can read the answers; that is fine for public data, not for anything private.",
+        "List the exact origins that may call the service, unless the data is public.",
+        "TERVON found cross-origin access open to every web site.",
+    ),
+    "go.tls_old_version": _go(
+        Severity.MEDIUM,
+        "CWE-326",
+        "MinVersion is set to tls.VersionTLS10, VersionTLS11 or VersionSSL30, in a composite "
+        "literal (usually tls.Config) or in an assignment of one value. These versions have "
+        "known attacks and are turned off by modern clients and servers.",
+        "Remove MinVersion (Go's default minimum is TLS 1.2) or set it to tls.VersionTLS12 or "
+        "later.",
+        "TERVON found an old, weak TLS or SSL version.",
+    ),
+    "go.weak_cipher": _go(
+        Severity.MEDIUM,
+        "CWE-327",
+        "des.NewCipher, des.NewTripleDESCipher (crypto/des) or rc4.NewCipher (crypto/rc4) is "
+        "called. DES, triple DES and RC4 are broken or too weak.",
+        "Use crypto/aes with cipher.NewGCM, or golang.org/x/crypto/chacha20poly1305, with a new "
+        "random nonce for every message.",
+        "TERVON found a weak or badly configured cipher.",
+    ),
+    "go.cookie_insecure": _go(
+        Severity.MEDIUM,
+        "CWE-614",
+        "An http.Cookie literal sets Secure: false or HttpOnly: false. Without Secure the "
+        "cookie is also sent over plain HTTP; without HttpOnly page scripts can read it, so a "
+        "cross-site scripting bug can steal the session (CWE-1004). A cookie that leaves the "
+        "fields out has them off too, but is not reported.",
+        "Set Secure: true and HttpOnly: true on session and login cookies, and serve the site "
+        "over HTTPS.",
+        "TERVON found a cookie with its Secure or HttpOnly protection turned off.",
+    ),
+    "go.jwt_no_verify": _go(
+        Severity.HIGH,
+        "CWE-347",
+        "jwt.SigningMethodNone or jwt.UnsafeAllowNoneSignatureType (golang-jwt and its "
+        "forks; any package with those names counts) is used, which makes or accepts tokens "
+        "with no signature. Anyone can then write a token that is accepted.",
+        "Sign and verify tokens with a key and a fixed algorithm (for example HS256 or "
+        "RS256), and check the algorithm in the key function.",
+        "TERVON found JSON Web Tokens made or accepted without a signature.",
+    ),
 }
 
 
@@ -711,3 +1059,10 @@ RULES |= {
         "TERVON listed a private network address written in the code.",
     ),
 }
+
+RULES["net.cleartext_url.test_path"] = RULES["net.cleartext_url"]._replace(
+    severity=Severity.INFO,
+    plain=RULES["net.cleartext_url"].plain
+    + " It is in a test, fixture, example or docs folder, where addresses are usually test "
+    "data.",
+)

@@ -130,6 +130,9 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
         "Values followed across lines, functions or files",
         "Renamed or indirect calls, star, relative, Java static and Go dot imports",
         "C and C++ macros (not expanded) and calls through function pointers",
+        "Cookie, cross-origin, TLS, token and listen settings left at a library's default or "
+        "set outside the code (only values written out in the call, object or annotation are "
+        "read)",
     )
     assert not any("Phishing" in line or "Threat-feed" in line for line in lines)
     skipped = did_not_check("repository", skipped=True)

@@ -123,6 +123,73 @@ CASES = [
         "// a\njwt.verify(token, key, { algorithms: ['HS256', 'none'] });\n",
         "// a\njwt.verify(token, key, { algorithms: ['HS256'] });\n",
     ),
+    (
+        "js.bind_all_interfaces",
+        "// a\napp.listen(3000, '0.0.0.0');\n",
+        "// a\napp.listen(3000, '127.0.0.1');\n",
+    ),
+    (
+        "js.bind_all_interfaces",
+        "// a\nserver.listen({ port: 80, host: '::' });\n",
+        "// a\nserver.listen({ port: 80, host: 'localhost' });\n",
+    ),
+    (
+        "js.cors_any_origin_credentials",
+        "// a\napp.use(cors({ origin: '*', credentials: true }));\n",
+        "// a\napp.use(cors({ origin: 'https://a.example', credentials: true }));\n",
+    ),
+    (
+        "js.cors_any_origin_credentials",
+        "// a\nconst io = new Server(s, { cors: { origin: true, credentials: true } });\n",
+        "// a\n"
+        "const io = new Server(s, { cors: { origin: ['https://a.example'], credentials: true } "
+        "});\n",
+    ),
+    (
+        "js.cors_any_origin",
+        "// a\napp.use(cors({ origin: '*' }));\n",
+        "// a\napp.use(cors({ origin: allowed }));\n",
+    ),
+    (
+        "js.cors_any_origin",
+        "// a\nres.setHeader('Access-Control-Allow-Origin', '*');\n",
+        "// a\nres.setHeader('Access-Control-Allow-Origin', 'https://a.example');\n",
+    ),
+    (
+        "js.cors_any_origin",
+        "// a\nconst headers = { 'Access-Control-Allow-Origin': '*' };\n",
+        "// a\nconst headers = { 'Access-Control-Allow-Methods': '*' };\n",
+    ),
+    (
+        "js.tls_old_version",
+        "// a\nconst o = { minVersion: 'TLSv1', key };\n",
+        "// a\nconst o = { minVersion: 'TLSv1.2', key };\n",
+    ),
+    (
+        "js.tls_old_version",
+        "// a\nhttps.request({ secureProtocol: 'TLSv1_1_method' });\n",
+        "// a\nhttps.request({ secureProtocol: 'TLS_method' });\n",
+    ),
+    (
+        "js.weak_cipher",
+        "// a\nconst c = crypto.createCipheriv('des-ede3-cbc', key, iv);\n",
+        "// a\nconst c = crypto.createCipheriv('aes-256-gcm', key, iv);\n",
+    ),
+    (
+        "js.weak_cipher",
+        "// a\nconst d = createDecipheriv('AES-128-ECB', key, null);\n",
+        "// a\nconst d = createDecipheriv('aes-128-cbc', key, iv);\n",
+    ),
+    (
+        "js.cookie_insecure",
+        "// a\napp.use(session({ secret: s, cookie: { secure: false } }));\n",
+        "// a\napp.use(session({ secret: s, cookie: { secure: true, httpOnly: true } }));\n",
+    ),
+    (
+        "js.cookie_insecure",
+        "// a\nres.cookie('sid', sid, { httpOnly: false });\n",
+        "// a\nres.cookie('sid', sid, { httpOnly: true, secure: true });\n",
+    ),
 ]
 JSX = [  # JSX is only parsed in .js/.jsx files: the TypeScript grammar has no JSX (.tsx unwired)
     (
@@ -160,6 +227,12 @@ def test_every_js_rule_has_cases_and_a_pinned_table_entry() -> None:
         "js.math_random_secret": ("CWE-338", Severity.MEDIUM),
         "js.weak_hash": ("CWE-327", Severity.MEDIUM),
         "js.jwt_none_or_no_verify": ("CWE-347", Severity.MEDIUM),
+        "js.bind_all_interfaces": ("CWE-1327", Severity.INFO),
+        "js.cors_any_origin_credentials": ("CWE-942", Severity.HIGH),
+        "js.cors_any_origin": ("CWE-942", Severity.LOW),
+        "js.tls_old_version": ("CWE-326", Severity.MEDIUM),
+        "js.weak_cipher": ("CWE-327", Severity.MEDIUM),
+        "js.cookie_insecure": ("CWE-614", Severity.MEDIUM),
     }
     assert {i: (RULES[i].cwe, RULES[i].severity) for i in ids} == expected
     assert {rule.language for rule in JS_RULES} == set(LANGUAGES)
@@ -219,6 +292,20 @@ NOT_FIRING = [
     "const h = crypto.createHash('sha512');\n",
     "const v = obj.dangerouslySetInnerHTML;\n",
     "jwt.verify(t, k, { algorithms: ['RS256'] });\n",
+    "app.listen(port);\n",  # Node's default: not written out, not reported
+    "const host = '0.0.0.0';\n",  # not a listen argument
+    "app.connect(80, '0.0.0.0');\n",
+    "app.use(cors());\n",  # the cors package's default: not reported (not written out)
+    "app.use(cors({ origin: '*.example.com' }));\n",
+    "res.setHeader('Content-Type', '*');\n",
+    "const o = { origin: '*', credentials: true };\n",  # not given to cors
+    "const o = { minVersion: 'TLSv1.3' };\n",
+    "const o = { version: 'TLSv1' };\n",
+    "crypto.createHash('des');\n",
+    "crypto.createCipheriv(alg, key, iv);\n",  # a name: not checked
+    "const o = { secure: false };\n",  # not a cookie option
+    "res.cookie('a', v, { secure: true });\n",
+    "res.json({ cookie: { sameSite: false } });\n",
 ]
 
 
@@ -375,3 +462,36 @@ def test_secret_function_nested_past_the_walk_is_counted() -> None:
     budget = Budget(60)
     assert _scan("javascript", f"// a\nx = {deep};\n", budget) == []
     assert budget.skipped == {"rule_cap": 1}
+
+
+def test_cors_with_credentials_is_one_high_finding_not_two() -> None:
+    for language in LANGUAGES:
+        source = "// a\napp.use(cors({ credentials: true, origin: '*' }));\n"
+        assert _scan(language, source) == [("js.cors_any_origin_credentials", 2)]
+
+
+def test_cors_object_with_many_pairs_is_read_once_and_capped() -> None:
+    budget = Budget(60)
+    source = "// a\ncors({ " + "a: 1, " * 5_000 + "origin: '*' });\n"
+    t0 = time.perf_counter()
+    assert _scan("javascript", source, budget) == []  # the origin is past the items read
+    assert time.perf_counter() - t0 < 5 and budget.skipped == {"rule_cap": 1}
+
+
+def test_clean_express_app_bound_to_localhost_has_no_low() -> None:
+    app = (
+        "const express = require('express');\n"
+        "const cors = require('cors');\n"
+        "const session = require('express-session');\n"
+        "const app = express();\n"
+        "app.use(cors({ origin: ['https://app.example'], credentials: true }));\n"
+        "app.use(session({ secret: process.env.S, cookie: { secure: true, httpOnly: true } }));\n"
+        "app.get('/', (req, res) => res.cookie('a', 'b', { secure: true }).send('ok'));\n"
+        "app.listen(3000, '127.0.0.1');\n"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("app/server.js", app)
+    item = AnalysisInput(InputType.REPOSITORY, "r.zip", buf.getvalue(), ())
+    findings = CodebaseEngine().analyze(item).findings
+    assert [f.rule_id for f in findings if f.severity is not Severity.INFO] == []

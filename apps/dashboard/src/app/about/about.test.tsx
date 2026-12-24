@@ -34,6 +34,11 @@ describe("About page", () => {
     // The clear-text address checks on string literals (net.* rules).
     expect(codebase).toContain("checks for clear-text addresses: ftp:// and telnet:// addresses to hosts that are not local are findings");
     expect(codebase).toContain("plain http:// addresses and private IP addresses (10.x, 172.16-31.x, 192.168.x) are listed as information only");
+    // The cross-language listen, cross-origin, TLS, cipher, cookie and token rules (Phase 4a).
+    expect(codebase).toContain("runs 18 code security rules on Python files");
+    expect(codebase).toContain("servers set to listen on every interface (listed as information only)");
+    expect(codebase).toContain("cookies with Secure or HttpOnly turned off and JSON Web Tokens accepted without a signature");
+    expect(codebase).toContain("ftp:// and telnet:// addresses in test, fixture, example or docs folders are listed as information only");
     // Languages with code rules today are not listed as coming.
     expect(ENGINES_COMING.join(" ")).not.toMatch(/Java|C\+\+|\bC\b|\bGo\b/);
   });

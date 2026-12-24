@@ -10,19 +10,25 @@ set on a session, debug mode turned on outside a run(...) call (`app.debug = Tru
 synthetic evaluation, scripts/eval_codebase.py, measures some of these shapes as misses).
 """
 
+import re
 from collections.abc import Callable
+from functools import partial
 
 import tree_sitter
 
-from tervon.engines.codebase.budget import Budget
+from tervon.engines.codebase.budget import Budget, SkipReason
 from tervon.engines.codebase.patterns import (
+    Exempt,
     Node,
     PatternRule,
     Resolve,
     Resolver,
     dotted,
     full_name,
+    kind_exempt,
+    named_items,
     run_rules,
+    text,
 )
 from tervon.engines.codebase.secrets import RawHit
 
@@ -94,6 +100,147 @@ def _by_name(
     return PatternRule(rule_id, "python", query, frozenset(calls), exempt, tuple(names.split()))
 
 
+def _string(value: str) -> str:
+    """A plain string whose whole text is one of the space-separated `value`s (as @s)."""
+    quoted = " ".join(f'"{v}"' for v in value.split())
+    return f"(string (string_content) @s (#any-of? @s {quoted}))"
+
+
+_ANY_HOST = _string("0.0.0.0 ::")
+_BIND = "\n".join(
+    (
+        "(call arguments: (argument_list (keyword_argument name: (identifier) @k value:"
+        f' {_ANY_HOST}) (#eq? @k "host"))) @hit',
+        "(call function: (attribute attribute: (identifier) @m) arguments: (argument_list ."
+        f' (tuple . {_ANY_HOST})) (#eq? @m "bind")) @hit',
+    )
+)
+_CORS_CALLS = '"CORS" "cross_origin" "add_middleware" "Middleware"'
+_CORS_CALL = (
+    "(call function: [(identifier) @n (attribute attribute: (identifier) @n)] arguments:"
+    f" (argument_list) (#any-of? @n {_CORS_CALLS})) @hit"
+)
+_ACAO = '"^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Oo]rigin$"'
+_CORS_ALONE = "\n".join(
+    (
+        _CORS_CALL,
+        "(assignment left: (subscript value: (attribute attribute: (identifier) @h) subscript:"
+        f' (string (string_content) @k)) right: {_string("*")} (#eq? @h "headers")'
+        f" (#match? @k {_ACAO})) @hit",
+        "(assignment left: (identifier) @n right: (true)"
+        ' (#any-of? @n "CORS_ALLOW_ALL_ORIGINS" "CORS_ORIGIN_ALLOW_ALL")) @hit',
+    )
+)
+_ORIGIN_KEYS = {b"origins", b"allow_origins"}
+_CREDENTIAL_KEYS = {b"supports_credentials", b"allow_credentials"}
+
+
+def _star(node: Node | None, source: bytes, budget: Budget) -> bool:
+    """`"*"`, or a list or tuple with a `"*"` item (one level: nested lists are not read)."""
+    if node is not None and node.type in ("list", "tuple"):
+        return any(_star_string(item, source) for item in named_items(node, budget))
+    return _star_string(node, source)
+
+
+def _star_string(node: Node | None, source: bytes) -> bool:
+    return node is not None and node.type == "string" and text(node, source) in (b'"*"', b"'*'")
+
+
+def _cors_kind(budget: Budget, hit: Node, source: bytes) -> int:
+    """0: no origin of "*"; 1: "*" alone; 2: "*" with credentials on in the same call. A
+    header or settings assignment is "*" alone."""
+    if hit.type != "call":
+        return 1
+    star = credentials = False
+    for arg in named_items(hit.child_by_field_name("arguments"), budget):
+        if arg.type != "keyword_argument":
+            continue
+        name = text(arg.child_by_field_name("name") or arg, source)
+        value = arg.child_by_field_name("value")
+        star = star or (name in _ORIGIN_KEYS and _star(value, source, budget))
+        credentials = credentials or (
+            name in _CREDENTIAL_KEYS and value is not None and value.type == "true"
+        )
+    return 0 if not star else 2 if credentials else 1
+
+
+_OLD_TLS = '"PROTOCOL_SSLv2" "PROTOCOL_SSLv3" "PROTOCOL_TLSv1" "PROTOCOL_TLSv1_1"'
+_OLD_TLS += ' "SSLv2_METHOD" "SSLv3_METHOD" "TLSv1_METHOD" "TLSv1_1_METHOD"'
+_TLS_OLD = "\n".join(
+    (
+        f"(attribute attribute: (identifier) @a (#any-of? @a {_OLD_TLS})) @hit",
+        "(attribute object: (attribute attribute: (identifier) @o) attribute: (identifier) @a"
+        ' (#eq? @o "TLSVersion") (#any-of? @a "SSLv3" "TLSv1" "TLSv1_1")) @hit',
+    )
+)
+_PYCRYPTO = ("Crypto.Cipher", "Cryptodome.Cipher")
+_WEAK_CIPHERS = {
+    f"{p}.{c}.new" for p in _PYCRYPTO for c in ("DES", "DES3", "ARC2", "ARC4", "Blowfish", "CAST")
+}
+_WEAK_CIPHERS |= {f"{p}.{c}.MODE_ECB" for p in _PYCRYPTO for c in ("AES", "DES", "DES3", "ARC2")}
+_WEAK_CIPHERS |= {f"{p}.{c}.MODE_ECB" for p in _PYCRYPTO for c in ("Blowfish", "CAST")}
+_WEAK_CIPHERS |= {
+    f"cryptography.hazmat.{p}.ciphers.algorithms.{c}"
+    for p in ("primitives", "decrepit")
+    for c in ("TripleDES", "ARC4", "Blowfish", "CAST5", "IDEA", "SEED")
+}
+_WEAK_CIPHERS.add("cryptography.hazmat.primitives.ciphers.modes.ECB")
+_WEAK_CIPHER = (
+    _call("new TripleDES ARC4 Blowfish CAST5 IDEA SEED ECB")
+    + '\n(attribute attribute: (identifier) @name (#eq? @name "MODE_ECB")) @hit @callee'
+)
+_COOKIE_NAMES = '"SESSION_COOKIE_SECURE" "SESSION_COOKIE_HTTPONLY" "CSRF_COOKIE_SECURE"'
+_COOKIE_NAMES += ' "REMEMBER_COOKIE_SECURE" "REMEMBER_COOKIE_HTTPONLY"'
+_COOKIE = "\n".join(
+    (
+        "(call function: [(identifier) @m (attribute attribute: (identifier) @m)] arguments:"
+        " (argument_list (keyword_argument name: (identifier) @k value: (false)))"
+        ' (#eq? @m "set_cookie") (#any-of? @k "secure" "httponly")) @hit',
+        f"(assignment left: (identifier) @k right: (false) (#any-of? @k {_COOKIE_NAMES})) @hit",
+        "(assignment left: (subscript subscript: (string (string_content) @k)) right: (false)"
+        f" (#any-of? @k {_COOKIE_NAMES})) @hit",
+        "(keyword_argument name: (identifier) @k value: (false)"
+        f" (#any-of? @k {_COOKIE_NAMES})) @hit",
+    )
+)
+_JWT_CALLEE = "function: (attribute attribute: (identifier) @name) @callee"
+_JWT = "\n".join(
+    (
+        f"(call {_JWT_CALLEE} arguments: (argument_list (keyword_argument name: (identifier) @k"
+        " value: (dictionary (pair key: (string (string_content) @s) value: (false)))))"
+        ' (#eq? @name "decode") (#eq? @k "options") (#eq? @s "verify_signature")) @hit',
+        f"(call {_JWT_CALLEE} arguments: (argument_list (keyword_argument name: (identifier) @k"
+        ' value: (list (string (string_content) @s)))) (#eq? @name "decode")'
+        ' (#eq? @k "algorithms") (#eq? @s "none")) @hit',
+    )
+)
+_RANDOM_ID = "py.insecure_random"  # its exempt check is bound to each file's tree in scan
+_RANDOM_NAMES = "random randint randrange choice choices getrandbits sample uniform randbytes"
+_SECRET_NAME = re.compile(rb"token|secret|passw|nonce|salt|api_?key", re.IGNORECASE)
+_WALK = 2000  # tree levels looked at for an enclosing function's name
+
+
+def _outside_secret_function(
+    root: Node, budget: Budget, hit: Node, source: bytes, _resolve: Resolve
+) -> bool:
+    """Drops a random.* call unless an enclosing def is named like a token, secret, password,
+    nonce, salt or API key. Found going down from the root (Node.parent walks from the root
+    each time)."""
+    node: Node | None = root
+    for _ in range(_WALK):
+        if node is None or node == hit:
+            return True
+        if node.type == "function_definition":
+            name = node.child_by_field_name("name")
+            if name is not None and _SECRET_NAME.search(text(name, source)[:200]):
+                return False
+        node = node.child_with_descendant(hit)
+    budget.skip(SkipReason.RULE_CAP)  # nested past the walk: not reported, counted
+    return True
+
+
+_CORS_HIGH = "py.cors_any_origin_credentials"
+_CORS_LOW = "py.cors_any_origin"
 _PICKLE = {
     f"{m}.{f}" for m in ("pickle", "cPickle", "_pickle", "marshal") for f in ("load", "loads")
 }
@@ -121,6 +268,38 @@ RULES = (
         "py.flask_debug", "python", _keyword_call("debug", "true", "run"), words=("debug",)
     ),
     _by_name("py.tempfile_mktemp", "mktemp", {"tempfile.mktemp"}),
+    PatternRule("py.bind_all_interfaces", "python", _BIND, words=("0.0.0.0", "'::'", '"::"')),
+    PatternRule(_CORS_HIGH, "python", _CORS_CALL, words=("_credentials",)),
+    PatternRule(
+        _CORS_LOW, "python", _CORS_ALONE, words=("CORS", "cross_origin", "ccess-", "ALLOW_ALL")
+    ),
+    PatternRule(
+        "py.tls_old_version", "python", _TLS_OLD, words=("PROTOCOL_", "_METHOD", "TLSVersion")
+    ),
+    PatternRule(
+        "py.weak_cipher",
+        "python",
+        _WEAK_CIPHER,
+        frozenset(_WEAK_CIPHERS),
+        words=("Crypto", "cryptography"),
+    ),
+    PatternRule(
+        "py.cookie_insecure", "python", _COOKIE, words=("secure", "httponly", "SECURE", "HTTPONLY")
+    ),
+    PatternRule(
+        "py.jwt_no_verify",
+        "python",
+        _JWT,
+        frozenset({"jwt.decode", "jose.jwt.decode"}),
+        words=("verify_signature", "none"),
+    ),
+    PatternRule(
+        _RANDOM_ID,
+        "python",
+        _call(_RANDOM_NAMES),
+        frozenset(f"random.{n}" for n in _RANDOM_NAMES.split()),
+        words=("random",),
+    ),
 )
 
 _IMPORTS = (
@@ -152,4 +331,12 @@ def _aliases(matches: list[dict[str, list[Node]]], source: bytes) -> Resolve:
 
 
 def scan(tree: tree_sitter.Tree, source: bytes, budget: Budget) -> list[RawHit]:
-    return run_rules("python", tree, source, RULES, budget, Resolver(_IMPORTS, _aliases))
+    cors = partial(_cors_kind, budget)
+    cache: dict[tuple[int, int], int] = {}  # this file's
+    per_file: dict[str, Exempt] = {  # exempt checks bound to this file's tree and budget
+        _RANDOM_ID: partial(_outside_secret_function, tree.root_node, budget),
+        _CORS_HIGH: kind_exempt(cache, cors, 2),
+        _CORS_LOW: kind_exempt(cache, cors, 1),
+    }
+    rules = [r._replace(exempt=per_file[r.rule_id]) if r.rule_id in per_file else r for r in RULES]
+    return run_rules("python", tree, source, rules, budget, Resolver(_IMPORTS, _aliases))

@@ -54,7 +54,12 @@ from tervon.intake.types import InputType
 
 MAX_ARCHIVE_FILES = 1000  # = Settings.max_archive_files default
 MAX_ARCHIVE_BYTES = 50_000_000  # = Settings.max_archive_uncompressed_bytes default
-DEADLINE_S = 20.0  # the child is killed at 30 s (Settings.analysis_timeout_seconds)
+# The child is killed at 30 s (Settings.analysis_timeout_seconds). Raised from 20 s (owner
+# approval, 2026-12-24, at most 25 s) when the cross-language rules were added: the synthetic
+# worst cases in the strict child (Linux arm64, test_engine.py) then took 22.6 s for 1000
+# Python files naming every rule's trigger words, 24.0 s with 68 address strings per file
+# added, and 20.2-20.5 s for the C/C++ and JavaScript/TypeScript ones.
+DEADLINE_S = 25.0
 _BINARY_SNIFF = 8192
 FILE_SECONDS = 3.0  # one file's parse; a file past it is skipped as parse_limit
 _SKIPPED_KINDS = {FileKind.VENDOR: SkipReason.VENDOR, FileKind.MINIFIED: SkipReason.MINIFIED}
@@ -69,7 +74,8 @@ _SCANNERS: dict[str, Callable[..., list[RawHit]]] = {  # pattern-rule scan of a 
     "go": scan_go,
 }
 _ONCE_PER_FILE = (SkipReason.DEADLINE, SkipReason.TOO_DEEP)
-_TEST_TWINS = {"java.insecure_random"}  # lowered under test folders, like secrets (rules.py)
+# Lowered under test folders, like secrets (rules.py): there they are usually test data.
+_TEST_TWINS = {"java.insecure_random", "net.cleartext_url"}
 _RANK = {severity: rank for rank, severity in enumerate(Severity)}  # INFO lowest
 
 

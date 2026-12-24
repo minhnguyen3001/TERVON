@@ -24,23 +24,40 @@ runs on your own machine (Docker); there is no public TERVON site. It includes:
   zip holding any source file is checked as code, and TERVON does not check whether the files
   are malware), lists its files, looks for secrets written in its text files (8 secret rules:
   private keys, AWS, GitHub, Slack, Stripe and Google keys, JSON Web Tokens and passwords or
-  keys assigned in code; shown masked) and runs 10 pattern rules
+  keys assigned in code; shown masked) and runs 18 pattern rules
   on Python files (eval/exec, os.system, shell=True, pickle and marshal, yaml.load, SQL built
-  from text, MD5/SHA-1, verify=False, debug=True, tempfile.mktemp), 9 on JavaScript and
-  TypeScript files (eval and new Function, child_process exec, innerHTML and document.write,
-  dangerouslySetInnerHTML, SQL built from text, rejectUnauthorized off, Math.random for
-  tokens, MD5/SHA-1, jwt.decode without verify or the `none` algorithm; `.tsx`, `.vue` and
-  `.svelte` files are not parsed), 8 on Java files (Runtime.exec, SQL built from text,
-  ObjectInputStream, XML factories without DTDs turned off, MD5/SHA-1, DES/RC4/ECB ciphers,
-  trust-all certificate and host name checks, java.util.Random; classes are matched by name,
-  import lines are not read), 7 on C and C++ files (gets, strcpy/strcat/stpcpy/wcscpy,
-  sprintf/vsprintf, scanf/fscanf/sscanf `%s` with no width, system/popen and
-  printf/fprintf/syslog formats not written out, tmpnam/tempnam/mktemp; functions are matched
-  by name, macros are not expanded; a `.h` file is read as C++ when a `.cpp`, `.cc` or `.hpp`
-  file is in the same folder, else as C) and 6 on Go files (exec.Command with `sh -c` or
+  from text, MD5/SHA-1, verify=False, debug=True, tempfile.mktemp, and the shared families
+  below plus the random module in a function named like a token, secret or password), 15 on
+  JavaScript and TypeScript files (eval and new Function, child_process exec, innerHTML and
+  document.write, dangerouslySetInnerHTML, SQL built from text, rejectUnauthorized off,
+  Math.random for tokens, MD5/SHA-1, jwt.decode without verify or the `none` algorithm, and
+  the shared families below; `.tsx`, `.vue` and `.svelte` files are not parsed), 14 on Java
+  files (Runtime.exec, SQL built from text, ObjectInputStream, XML factories without DTDs
+  turned off, MD5/SHA-1, DES/RC4/ECB ciphers, trust-all certificate and host name checks,
+  java.util.Random, and the shared families below; classes are matched by name, import lines
+  are not read), 12 on C and C++ files (gets, strcpy/strcat/stpcpy/wcscpy, sprintf/vsprintf,
+  scanf/fscanf/sscanf `%s` with no width, system/popen and printf/fprintf/syslog formats not
+  written out, tmpnam/tempnam/mktemp, OpenSSL MD4/MD5/SHA-1, `SSL_VERIFY_NONE` and curl's
+  VERIFYPEER/VERIFYHOST set to 0, and the shared families below; functions are matched by
+  name, macros are not expanded; a `.h` file is read as C++ when a `.cpp`, `.cc` or `.hpp`
+  file is in the same folder, else as C) and 13 on Go files (exec.Command with `sh -c` or
   `bash -c` on text not written out, Query/Exec with SQL built by `+` or fmt.Sprintf on any
   receiver, InsecureSkipVerify true, MD5/SHA-1, math/rand in a file that imports a `crypto/`
-  package, every unsafe.Pointer; imports are resolved, dot imports are not). In the string
+  package, every unsafe.Pointer, and the shared families below; imports are resolved, dot
+  imports are not). The shared families, in each of those languages that has the construct,
+  each with its own rule id per language: a server set to listen on every interface
+  (`0.0.0.0` or `::` written out as the host or address, `INADDR_ANY` in C; INFO, since it is
+  normal in containers), cross-origin access open to every origin (`"*"` in flask-cors,
+  FastAPI/Starlette, the `cors` package, Spring's `@CrossOrigin` and `allowedOrigins`,
+  rs/cors and gin-contrib/cors options, or an `Access-Control-Allow-Origin: *` header; HIGH
+  when credentials are turned on in the same call, object, annotation or call chain, else
+  LOW; a library's default with no origin written out is not reported), an old TLS or SSL
+  version set (SSLv2/SSLv3/TLS 1.0/TLS 1.1; MEDIUM), weak ciphers (DES, triple DES, RC2, RC4,
+  Blowfish and others, ECB mode; MEDIUM, Java's rule stays HIGH), a cookie's Secure or
+  HttpOnly flag written out as false (MEDIUM) and JSON Web Tokens accepted without a signature
+  (PyJWT `verify_signature: False` or `algorithms=["none"]`, jjwt unsecured parsing and
+  auth0 `Algorithm.none()`, golang-jwt `SigningMethodNone`; HIGH; JavaScript keeps its
+  existing rule). In the string
   literals of those seven languages (only from the start of a string; comments, addresses
   later in a string and addresses built from parts are not read) 3 network rules look for
   clear-text addresses: `ftp://` and `telnet://` to a host that is not local (LOW; localhost,
@@ -48,14 +65,15 @@ runs on your own machine (Docker); there is no public TERVON site. It includes:
   and `.localhost` names are local), plain `http://` to such a host, other than schema names
   such as www.w3.org, XML parser feature names or an `xmlns` value (INFO), and private IPv4
   addresses, 10/8, 172.16/12 and 192.168/16, as a whole string or an address's host (INFO).
-  It also lists the
+  An `ftp://` or `telnet://` address in a file under a test, fixture, example or docs
+  folder is listed as INFO (its `.test_path` twin). It also lists the
   packages named in `requirements.txt` (lines pinned with `==`), `package.json` (dependencies
   and devDependencies), `go.mod` (require lines) and `pom.xml` (dependencies, version only
   when written out) as `package` indicators (`ecosystem:name@version`, at most 5,000 and 4 MB
   of names per repository, manifests up to 1 MB; XML with a DTD is refused). This is an
   inventory only: the packages are not checked for known vulnerabilities. The rules table
-  (`backend/tervon/engines/codebase/rules.py`) holds 64 rule ids: these 51 security, secret and
-  network rules, 9 `.test_path` twins (the same rule under test, fixture, example or docs folders,
+  (`backend/tervon/engines/codebase/rules.py`) holds 97 rule ids: these 83 security, secret and
+  network rules, 10 `.test_path` twins (the same rule under test, fixture, example or docs folders,
   listed as INFO) and 4 `code.*` summaries (inventory, dependencies, nothing analysed,
   skipped). If the isolated codebase child crashes (for example by using more memory than it
   has), the worker runs a binary search over the file list in walk order (each probe runs
@@ -160,36 +178,38 @@ variables listed at the top of the script override those commands.
 ### Synthetic evaluation of the codebase rules
 
 `scripts/eval_codebase.py` runs the codebase engine on a **synthetic** corpus
-(`backend/tests/engines/codebase/corpus/`): 319 short snippets written by hand for this
+(`backend/tests/engines/codebase/corpus/`): 511 short snippets written by hand for this
 evaluation, not taken from any real project, at least 3 vulnerable and 3 clean (near-miss)
-snippets for each of the 51 security, secret and network rules, and the same snippets
-under a `tests/` folder for the 9 lowered `.test_path` twins. The snippets were written
+snippets for each of the 83 security, secret and network rules, and the same snippets
+under a `tests/` folder for the 10 lowered `.test_path` twins. The snippets were written
 together with the rules, so these numbers say how the rules behave on the shapes they were
 written for, not how often they find real vulnerabilities. Measured on 2026-12-24:
 
-- vulnerable snippets: 194, detected 180, missed 14. Every miss is one of 13 extra snippets
+- vulnerable snippets: 293, detected 279, missed 14. Every miss is one of 13 extra snippets
   written in shapes the rules do not follow: 12 in shapes listed as limits in the rule notes
   (a SQL query built on an earlier line in Python, JavaScript and Go, `hashlib.new`,
   `session.verify = False`, `app.debug = True`, `spawn` with `shell: true`,
   `insertAdjacentHTML`, a StringBuilder query, ProcessBuilder with `sh -c`, `DigestUtils`,
   `crypto.MD5`) and a type-annotated assignment, `db_password: str = "..."`, which the generic
   secret rule misses (counted twice: the rule and its `.test_path` twin)
-- clean snippets: 180, false hits 10 (sanitised HTML given to innerHTML and
+- clean snippets: 279, false hits 10 (sanitised HTML given to innerHTML and
   dangerouslySetInnerHTML, a filtered ObjectInputStream, a SQL table name from a constant, MD5
   for an ETag, Math.random in a function named like a token, a code check for a private-key
   header and a URL path under a password-like name; the last two counted twice, twin included)
-- 58.0 false positives per 1,000 functions on the clean corpus (8 findings in 138 functions,
-  counted with tree-sitter)
+- 34.0 false positives per 1,000 functions on the clean corpus (8 findings in 235 functions,
+  counted with tree-sitter; the 96 clean snippets added for the shared families gave none)
 - a 1000-file, 49.8 MB synthetic repository made of whole repeats of the corpus snippets:
-  9.45 s, 9.41 s and 9.45 s wall (three runs, after the network rules were added), peak
-  memory 95.8 MB, in the strict child (512 MB, 30 s), Linux arm64 in Docker on a Mac (x86 not
-  measured). The engine hit its caps on this repository (`Skipped: finding_cap 12569,
-  rule_cap 96750, secret_cap 21501`; no deadline), so it is not a worst case: the
+  11.67 s, 11.52 s and 11.59 s wall (three runs, after the shared network, crypto and
+  session rules were added; host load average 2.2-2.9), peak memory 94.6 MB, in the strict child (512 MB, 30 s), Linux arm64 in Docker on a Mac (x86 not
+  measured). The engine hit its caps on this repository (`Skipped: finding_cap 11216,
+  rule_cap 101928, secret_cap 11544`; no deadline), so it is not a worst case: the
   language-heavy synthetic worst cases in the engine tests
-  (`backend/tests/engines/codebase/test_engine.py`, one per language) take 15 to 19 s in the
-  same child, against the engine's 20 s deadline, and a synthetic repository of 1000
-  Python files of about 49 KB that name every Python rule's trigger words and hold 68 lines of
-  addresses in string literals each reached that deadline (20.0 s; the files past it are
+  (`backend/tests/engines/codebase/test_engine.py`, one per language) take 17 to 23 s in the
+  same child (Go 17.3, Java 17.7, C/C++ 20.1, JS/TS 20.6, Python 22.1 s engine time; host
+  load average 2.6-3.2), against the engine's 25 s deadline (raised from 20 s when these
+  rules were added), and a synthetic repository of 1000 Python files of about 49 KB that name
+  every Python rule's trigger words and hold 68 lines of addresses in string literals takes
+  23.9-24.0 s, close to that deadline (on a slower or busier machine the files past it are
   counted as `deadline`). To reproduce, run the script on Linux in
   a container with the worker's settings, for example
   `docker run --rm --user 10001:10001 --security-opt no-new-privileges:true --security-opt seccomp=deploy/seccomp-worker.json --read-only --tmpfs /tmp -m 1g <image with backend dev dependencies> python scripts/eval_codebase.py`
@@ -212,7 +232,7 @@ runs in strict mode.
 | Analyses per visitor | 20 per hour (per visitor only behind a trusted proxy, see below) |
 | Demo data | deleted 1 hour after the demo session starts |
 | Queued analyses | marked `expired` and their input deleted if no worker starts them within 1 hour |
-| Codebase engine | 20 s deadline inside the 30 s child (512 MB); files over 1 MB not read; 300 findings kept per analysis (the rest counted); secrets looked for in the first 10,000 characters of a line |
+| Codebase engine | 25 s deadline inside the 30 s child (512 MB); files over 1 MB not read; 300 findings kept per analysis (the rest counted); secrets looked for in the first 10,000 characters of a line |
 | Codebase crash search | at most 16 extra runs, twice the analysis timeout and 8 skipped files |
 | Dependency manifests | 1 MB each; 5,000 different packages and 4 MB of names per repository |
 | VS Code extension | sends at most 1,000 files and 8 MB, no file over 1 MB |
