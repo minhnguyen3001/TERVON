@@ -15,6 +15,7 @@ from tervon.engines.base import AnalysisInput, FindingData, Severity
 from tervon.engines.codebase import CodebaseEngine, RepositoryUnreadable, report
 from tervon.engines.codebase.budget import Budget
 from tervon.engines.codebase.files import FileKind
+from tervon.intake.indicators import Indicator, IndicatorKind
 from tervon.intake.types import InputType
 from tervon.workers.isolation import EngineCrashed, run_isolated
 from tests.engines.codebase.sources import HELLO
@@ -62,7 +63,7 @@ def test_engine_reads_zip_and_reports_inventory() -> None:
     }
     findings = CodebaseEngine().analyze(_item(_zip(repo))).findings
     rules = _by_rule(findings)
-    assert set(rules) == {"code.inventory", "code.truncated"}
+    assert set(rules) == {"code.inventory", "code.dependencies", "code.truncated"}
     assert rules["code.truncated"].evidence == "Skipped: vendor 1"
     inv = rules["code.inventory"]
     assert inv.severity is Severity.INFO and inv.confidence is None and inv.file_path is None
@@ -84,12 +85,89 @@ def test_nothing_analysable_says_so() -> None:
 
 
 def test_manifest_only_repository_is_not_analysed() -> None:
-    # Manifests are inventoried but not parsed yet (Task 10), so they never count as analysed.
-    rules = _by_rule(
-        CodebaseEngine().analyze(_item(_zip({"requirements.txt": b"a==1\n"}))).findings
-    )
-    assert set(rules) == {"code.inventory", "code.nothing_analysed"}
+    # Manifests give package indicators, but no source file was analysed.
+    result = CodebaseEngine().analyze(_item(_zip({"requirements.txt": b"a==1\n"})))
+    rules = _by_rule(result.findings)
+    assert set(rules) == {"code.inventory", "code.dependencies", "code.nothing_analysed"}
     assert rules["code.inventory"].evidence == "manifest 1"
+    assert result.indicators == (Indicator(IndicatorKind.PACKAGE, "PyPI:a@1"),)
+
+
+_MANIFESTS = {
+    "repo/requirements.txt": b"requests==2.31.0\nflask>=3\n",
+    "repo/web/package.json": b'{"dependencies": {"express": "^4.18.2"}, '
+    b'"devDependencies": {"jest": "29.0.0"}}',
+    "repo/cmd/go.mod": b"module m\nrequire golang.org/x/text v0.14.0\n",
+    "repo/java/pom.xml": b"<project><dependencies><dependency><groupId>junit</groupId>"
+    b"<artifactId>junit</artifactId><version>4.13.2</version></dependency></dependencies>"
+    b"</project>",
+    "repo/vendor/requirements.txt": b"hidden==1\n",  # vendored: not read
+    "repo/requirements-dev.txt": b"pytest==8\n",  # not a manifest name
+}
+
+
+def test_dependency_manifests_give_package_indicators_and_a_counts_summary() -> None:
+    result = CodebaseEngine().analyze(_item(_zip(_MANIFESTS)))
+    assert result.indicators == tuple(
+        Indicator(IndicatorKind.PACKAGE, v)
+        for v in (
+            "Go:golang.org/x/text@v0.14.0",
+            "Maven:junit:junit@4.13.2",
+            "PyPI:requests@2.31.0",
+            "npm:express@^4.18.2",
+            "npm:jest@29.0.0",
+        )
+    )
+    deps = _by_rule(result.findings)["code.dependencies"]
+    assert deps.severity is Severity.INFO and deps.file_path is None and deps.cwe is None
+    assert deps.evidence == "Manifests read 4; packages listed: Go 1, Maven 1, PyPI 1, npm 2"
+    for name in ("requests", "express", "junit", "golang", "jest"):
+        assert name not in deps.evidence  # counts only, never names from the input
+
+
+def test_package_cap_counts_entries_past_it_and_ignores_duplicates() -> None:
+    repo = {
+        "a/requirements.txt": b"".join(b"p%d==1\n" % i for i in range(3000)),
+        "b/requirements.txt": b"".join(b"p%d==1\n" % i for i in range(3000)),  # duplicates
+        "package.json": json.dumps(
+            {"dependencies": {f"n{i}": "1" for i in range(3000)}}, indent=0
+        ).encode(),
+    }
+    result = CodebaseEngine().analyze(_item(_zip(repo)))
+    assert len(result.indicators) == 5000
+    rules = _by_rule(result.findings)
+    assert rules["code.truncated"].evidence == "Skipped: package_cap 1000"
+    assert rules["code.dependencies"].evidence == (
+        "Manifests read 3; packages listed: PyPI 3000, npm 2000"
+    )
+
+
+def test_unreadable_and_oversize_manifests_are_counted() -> None:
+    laughs = b'<?xml version="1.0"?><!DOCTYPE l [<!ENTITY l "lol">]><project>&l;</project>'
+    repo = {
+        "a/package.json": b"{broken",
+        "b/pom.xml": laughs,
+        "c/package.json": b"[" * 200_000 + b"]" * 200_000,
+        "d/pom.xml": b"<project>" + b" " * 1_000_000 + b"</project>",
+        "e/go.mod": b"require x.invalid/ok v1.0.0\n",
+    }
+    result = CodebaseEngine().analyze(_item(_zip(repo)))
+    rules = _by_rule(result.findings)
+    # The oversize pom is also past the 1 MB per-file limit for the secret scan (file_too_large);
+    # the deep JSON is one long line (long_line).
+    assert rules["code.truncated"].evidence == (
+        "Skipped: file_too_large 1, long_line 1, manifest_error 3, manifest_too_large 1"
+    )
+    assert rules["code.dependencies"].evidence == "Manifests read 1; packages listed: Go 1"
+    assert result.indicators == (Indicator(IndicatorKind.PACKAGE, "Go:x.invalid/ok@v1.0.0"),)
+
+
+def test_manifests_without_packages_still_say_so() -> None:
+    result = CodebaseEngine().analyze(_item(_zip({"requirements.txt": b"flask\n"})))
+    assert _by_rule(result.findings)["code.dependencies"].evidence == (
+        "Manifests read 1; packages listed: 0"
+    )
+    assert result.indicators == ()
 
 
 def test_top_folder_is_stripped_only_when_it_is_the_only_one() -> None:
@@ -784,3 +862,71 @@ def test_go_match_heavy_files_in_strict_child() -> None:
     for reason in ("rule_cap", "import_cap", "too_deep"):
         assert reason in truncated, reason
     assert "deadline" not in truncated
+
+
+def _fill(head: bytes, entry: bytes, tail: bytes, n: int) -> bytes:
+    """head, then `entry % (i, i)` for i = 0, 1, ... while it stays under n bytes, then tail."""
+    parts, size, i = [head], len(head) + len(tail), 0
+    while size + len(entry) + 12 < n:
+        parts.append(piece := entry % (i, i))
+        size += len(piece)
+        i += 1
+    return b"".join([*parts, tail])
+
+
+def _manifest_heavy_repository() -> bytes:
+    # 48 manifests of about 1 MB, 12 per format, every package name different (so the
+    # de-duplication dict grows and every entry past the cap is counted), plus hostile ones:
+    # deep JSON, deep XML and a billion-laughs pom.
+    n = 990_000
+    files: dict[str, bytes] = {}
+    for f in range(12):
+        files[f"repo/py{f:02d}/requirements.txt"] = _fill(b"", b"r%d-%%d==1.%%d\n" % f, b"", n)
+        files[f"repo/js{f:02d}/package.json"] = _fill(
+            b'{"dependencies": {"x": "1"', b', "j%d-%%d": "^1.%%d"' % f, b"}}", n
+        )
+        files[f"repo/go{f:02d}/go.mod"] = _fill(
+            b"module m\nrequire (\n", b"\tex.invalid/g%d/m%%d v1.0.%%d\n" % f, b")\n", n
+        )
+        dep = b"<dependency><groupId>g%d</groupId><artifactId>a%%d</artifactId>" % f
+        files[f"repo/mv{f:02d}/pom.xml"] = _fill(
+            b"<project><dependencies>",
+            dep + b"<version>1.%d</version></dependency>",
+            b"</dependencies></project>",
+            n,
+        )
+    files["repo/deep/package.json"] = b"[" * (n // 2) + b"]" * (n // 2)
+    files["repo/deep/pom.xml"] = (
+        b"<project>" + b"<a>" * (n // 8) + b"</a>" * (n // 8) + b"</project>"
+    )
+    laughs = b'<!DOCTYPE l [<!ENTITY a "aaaaaaaaaa">' + b"".join(
+        b'<!ENTITY a%d "%s">' % (i, (b"&a%d;" % (i - 1)) * 10) for i in range(1, 10)
+    )
+    files["repo/laughs/pom.xml"] = laughs.replace(b"&a0;", b"&a;") + b"]><project>&a9;</project>"
+    assert all(len(d) <= MB for d in files.values())
+    assert 45 * MB < sum(len(d) for d in files.values()) <= 50 * MB
+    return _zip(files)
+
+
+@linux_only
+def test_manifest_heavy_repository_in_strict_child() -> None:
+    data = _manifest_heavy_repository()
+    t0 = time.perf_counter()
+    result = run_isolated(
+        "t_codebase_measured", _item(data), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    seconds = time.perf_counter() - t0
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, manifest-heavy repository: "
+        f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
+        f"peak RSS {stats['rss_peak'] / MB:.1f} MB, indicators {stats['indicators']}, "
+        f"{truncated}; {stats['findings'].get('code.dependencies')}"
+    )
+    assert seconds < 30 and stats["rss_peak"] < 512 * MB
+    assert stats["indicators"] == 5000
+    assert "manifest_error 2" in truncated  # deep JSON and the DTD; deep XML parses, no packages
+    assert "package_cap" in truncated
+    if "deadline" not in truncated:
+        assert stats["seconds"] < 18

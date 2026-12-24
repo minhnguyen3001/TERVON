@@ -43,6 +43,7 @@ class IndicatorKind(StrEnum):
     EMAIL_ADDRESS = "email_address"
     SHA256 = "sha256"
     FILENAME = "filename"
+    PACKAGE = "package"  # ecosystem:name@version, from the codebase engine (manifests.py)
 
 
 @dataclass(frozen=True)

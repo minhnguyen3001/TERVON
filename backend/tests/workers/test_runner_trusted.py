@@ -49,7 +49,12 @@ def test_codebase_finding_with_unknown_or_no_rule_id_is_dropped() -> None:
 
 
 def test_codebase_summary_findings_survive_pinning_with_their_counts() -> None:
-    for rule_id in ("code.inventory", "code.nothing_analysed", "code.truncated"):
+    for rule_id in (
+        "code.inventory",
+        "code.nothing_analysed",
+        "code.dependencies",
+        "code.truncated",
+    ):
         rule = RULES[rule_id]
         pinned = _trusted("codebase", _child(rule_id))
         assert pinned is not None

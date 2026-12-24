@@ -69,18 +69,19 @@ class ParseBig(_Base):
 
 
 class CodebaseMeasured(_Base):
-    """Runs the real codebase engine; reports its seconds, this child's peak RSS and the
-    findings (rule id to evidence)."""
+    """Runs the real codebase engine; reports its seconds, this child's peak RSS, the
+    findings (rule id to evidence) and the number of indicators."""
 
     name = "t_codebase_measured"
 
     def analyze(self, item: AnalysisInput) -> EngineResult:
         t0 = time.perf_counter()
-        findings = CodebaseEngine().analyze(item).findings
+        result = CodebaseEngine().analyze(item)
         stats = {
             "seconds": time.perf_counter() - t0,
             "rss_peak": _peak_rss_bytes(),
-            "findings": {f.rule_id: f.evidence for f in findings},
+            "findings": {f.rule_id: f.evidence for f in result.findings},
+            "indicators": len(result.indicators),
         }
         return _result(json.dumps(stats))
 

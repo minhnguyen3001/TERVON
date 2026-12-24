@@ -8,9 +8,11 @@ scanned for secrets (secrets.py): a secret's evidence is its masked value. A par
 language with pattern rules (lang_python.py, lang_javascript.py, lang_java.py, lang_c.py,
 lang_go.py) is scanned by them, also when its tree has syntax errors; their evidence is the
 source line, cut and cleaned (patterns.py). A .h file is read as C++ when a .cpp, .cc or .hpp
-file shares its folder (files.cpp_folders), else as C. Finding paths go through display_path.
-Other finding text here is fixed and carries counts and fixed kind names only, never names or
-content from the input.
+file shares its folder (files.cpp_folders), else as C. Dependency manifests (manifests.py)
+give `package` indicators, the first MAX_PACKAGES different ones in file order, and a
+`code.dependencies` finding with counts by ecosystem only. Finding paths go through
+display_path. Other finding text here is fixed and carries counts and fixed kind names only,
+never names or content from the input.
 """
 
 from collections import Counter
@@ -25,10 +27,18 @@ from tervon.engines.codebase.lang_go import scan as scan_go
 from tervon.engines.codebase.lang_java import scan as scan_java
 from tervon.engines.codebase.lang_javascript import scan as scan_javascript
 from tervon.engines.codebase.lang_python import scan as scan_python
+from tervon.engines.codebase.manifests import (
+    MAX_MANIFEST_BYTES,
+    MAX_PACKAGES,
+    ManifestError,
+    indicator_value,
+    parse_manifest,
+)
 from tervon.engines.codebase.parsers import parse_bounded
 from tervon.engines.codebase.rules import RULES
 from tervon.engines.codebase.secrets import TEST_SUFFIX, RawHit, in_test_path, scan_secrets
 from tervon.intake.archives import UnsafeArchive, UploadTooLarge, read_zip_safely
+from tervon.intake.indicators import Indicator, IndicatorKind
 from tervon.intake.types import InputType
 
 MAX_ARCHIVE_FILES = 1000  # = Settings.max_archive_files default
@@ -81,6 +91,8 @@ class CodebaseEngine:
         counts: Counter[FileKind] = Counter()
         hits: list[FindingData] = []
         analysed = 0
+        packages: dict[str, str] = {}  # indicator value to ecosystem, first seen first
+        manifests_read = 0
         cpp = cpp_folders(files)
         for path in sorted(files):
             data = files.pop(path)  # free each member once read
@@ -95,6 +107,8 @@ class CodebaseEngine:
             if budget.expired():
                 budget.skip(SkipReason.DEADLINE)
                 continue
+            if kind is FileKind.MANIFEST:  # before the size check below: its own limit and label
+                manifests_read += _read_manifest(path, data, packages, budget)
             if len(data) > budget.max_file_bytes:
                 budget.skip(SkipReason.FILE_TOO_LARGE)
                 continue
@@ -115,7 +129,42 @@ class CodebaseEngine:
                         found = [_test_twin(h) for h in found]
                     hits.extend(_finding(path, h) for h in found)
                 del tree  # one tree at a time
-        return EngineResult(findings=tuple(report(hits, budget, counts, analysed)), indicators=())
+        findings = report(hits, budget, counts, analysed, _dependencies(manifests_read, packages))
+        return EngineResult(
+            findings=tuple(findings),
+            indicators=tuple(Indicator(IndicatorKind.PACKAGE, v) for v in packages),
+        )
+
+
+def _read_manifest(path: str, data: bytes, packages: dict[str, str], budget: Budget) -> int:
+    """Adds the manifest's new packages to `packages` (entries past MAX_PACKAGES counted as
+    package_cap); returns 1 when the manifest was read, 0 when it was skipped (counted)."""
+    if len(data) > MAX_MANIFEST_BYTES:
+        budget.skip(SkipReason.MANIFEST_TOO_LARGE)
+        return 0
+    try:
+        found = parse_manifest(path, data.decode("utf-8", "replace"))
+    except ManifestError:
+        budget.skip(SkipReason.MANIFEST_ERROR)
+        return 0
+    for package in found:
+        value = indicator_value(package)
+        if value in packages:
+            continue
+        if len(packages) < MAX_PACKAGES:
+            packages[value] = package.ecosystem
+        else:
+            budget.skip(SkipReason.PACKAGE_CAP)  # every entry: remembering them would be unbounded
+    return 1
+
+
+def _dependencies(manifests_read: int, packages: Mapping[str, str]) -> str | None:
+    """`code.dependencies` evidence: counts only (ecosystem names are ours, never the input's)."""
+    if not manifests_read:
+        return None
+    by_ecosystem = Counter(packages.values())
+    listed = ", ".join(f"{e} {by_ecosystem[e]}" for e in sorted(by_ecosystem)) or "0"
+    return f"Manifests read {manifests_read}; packages listed: {listed}"
 
 
 def _test_twin(hit: RawHit) -> RawHit:
@@ -138,15 +187,19 @@ def report(
     budget: Budget,
     counts: Mapping[FileKind, int],
     analysed: int,
+    dependencies: str | None = None,
 ) -> list[FindingData]:
     """The `max_findings` most serious hits, then the summaries. The summaries are added after
-    the cap so the skip counts (including the cap itself) can never be cut."""
+    the cap so the skip counts (including the cap itself) can never be cut. `dependencies` is
+    the `code.dependencies` evidence, None when no manifest was read."""
     ranked = sorted(hits, key=lambda f: -_RANK[f.severity])  # stable: first seen wins a tie
     if len(ranked) > budget.max_findings:
         budget.skip(SkipReason.FINDING_CAP, len(ranked) - budget.max_findings)
     out = ranked[: budget.max_findings]
     inventory = ", ".join(f"{kind} {counts[kind]}" for kind in FileKind if counts.get(kind))
     out.append(_summary("code.inventory", inventory or "No files"))
+    if dependencies is not None:
+        out.append(_summary("code.dependencies", dependencies))
     if not analysed:
         out.append(_summary("code.nothing_analysed", "No source file was analysed"))
     if budget.skipped:

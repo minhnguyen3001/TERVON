@@ -100,6 +100,8 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
     lines = did_not_check("repository")
     assert lines == (
         "Known vulnerabilities in dependencies",
+        "Dependency files other than requirements.txt, package.json, go.mod and pom.xml, and "
+        "requirements not pinned with ==",
         "How the code behaves when it runs",
         "Logic and design flaws",
         "Build and CI scripts",

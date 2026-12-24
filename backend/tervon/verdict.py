@@ -21,6 +21,8 @@ _DID_NOT_CHECK = (
 )
 _CODE_DID_NOT_CHECK = (
     "Known vulnerabilities in dependencies",
+    "Dependency files other than requirements.txt, package.json, go.mod and pom.xml, and "
+    "requirements not pinned with ==",
     "How the code behaves when it runs",
     "Logic and design flaws",
     "Build and CI scripts",

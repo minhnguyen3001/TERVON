@@ -41,6 +41,19 @@ RULES: dict[str, Rule] = {
         "No source file in a supported language was analysed, so TERVON can tell you little "
         "about this code.",
     ),
+    "code.dependencies": Rule(
+        Severity.INFO,
+        None,
+        "code",
+        "An inventory of the packages named in the repository's dependency manifests "
+        "(requirements.txt lines pinned with ==, package.json dependencies and devDependencies, "
+        "go.mod require lines, pom.xml dependencies). Counts by ecosystem are in the evidence; "
+        "each package is listed as a package indicator with its version as written, when there "
+        "is one. It says nothing about the packages themselves.",
+        _SUMMARY_FIX,
+        "TERVON made an inventory of the packages this repository names in its dependency "
+        "files. It is a list only, not a check of those packages.",
+    ),
     "code.truncated": Rule(
         Severity.INFO,
         None,
@@ -58,8 +71,12 @@ RULES: dict[str, Rule] = {
         "first 2,000 in one file, not resolved, so calls through them, and for math/rand a "
         "crypto/ import, may be missed); too_deep files (files with code nested more than "
         "60,000 levels deep; the code rules did not check that deeper code, the rest of the "
-        "file was checked); finding_cap findings (found but not listed, past the limit of "
-        "listed findings).",
+        "file was checked); manifest_too_large files (dependency manifests over 1 MB, their "
+        "packages not read); manifest_error files (dependency manifests that could not be read, "
+        "or XML manifests that declare a DTD or entities, which TERVON refuses to parse; their "
+        "packages not read); package_cap packages (package entries past the first 5,000 "
+        "different packages in the repository, not listed); finding_cap findings (found but not "
+        "listed, past the limit of listed findings).",
         _SUMMARY_FIX,
         "TERVON did not fully check some files or lines, or did not list every finding: some "
         "parts were past a size, time or count limit.",

@@ -34,7 +34,12 @@ includes:
   file is in the same folder, else as C) and 6 on Go files (exec.Command with `sh -c` or
   `bash -c` on text not written out, Query/Exec with SQL built by `+` or fmt.Sprintf on any
   receiver, InsecureSkipVerify true, MD5/SHA-1, math/rand in a file that imports a `crypto/`
-  package, every unsafe.Pointer; imports are resolved, dot imports are not)
+  package, every unsafe.Pointer; imports are resolved, dot imports are not). It also lists the
+  packages named in `requirements.txt` (lines pinned with `==`), `package.json` (dependencies
+  and devDependencies), `go.mod` (require lines) and `pom.xml` (dependencies, version only
+  when written out) as `package` indicators (`ecosystem:name@version`, at most 5,000 per
+  repository, manifests up to 1 MB; XML with a DTD is refused). This is an inventory only:
+  the packages are not checked for known vulnerabilities
 - demo sessions (protected by a proof-of-work), accounts and API keys, synthetic samples, and a
   dashboard (Overview, Analyze, Samples, About) with a per-request Content-Security-Policy
 - a **Chrome plug-in** (`apps/extension`) that sends one cleaned address, and only on request
