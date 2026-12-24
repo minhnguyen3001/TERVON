@@ -1007,8 +1007,9 @@ def test_go_match_heavy_files_in_strict_child() -> None:
 
 
 _PHP_UNIT = b"""<?php
-// Safe-shaped code that names every rule's trigger words: no `$x` backticks, no 0.0.0.0, [::],
-// '::' or "::" listen address, no ACCESS-CONTROL- or ALLOW-CREDENTIALS header set to *.
+// Safe-shaped code that names every rule's trigger words (MD5, SHA1, Md5, Sha1 only here): no
+// `$x` backticks, no 0.0.0.0, [::], '::' or "::" listen address, no ACCESS-CONTROL- or
+// ALLOW-CREDENTIALS header set to *.
 class Handler
 {
     public function handle($db, $ch, array $in, string $id): array

@@ -274,8 +274,10 @@ def _secret_context(f: _File, hit: Node, source: bytes) -> bool:
 
 
 _ACAO = re.compile(rb"\s*access-control-allow-origin\s*:\s*\*\s*", re.IGNORECASE)
+# One class between the separator and `true`, so a long run of spaces is read once (two `\s*`
+# around an optional quote backtracked quadratically).
 _CREDENTIALS = re.compile(
-    rb"access-control-allow-credentials['\"]?\s*[:,]\s*['\"]?\s*true", re.IGNORECASE
+    rb"access-control-allow-credentials['\"]?\s*(?::|,|=>)[\s'\"]*true", re.IGNORECASE
 )
 
 
@@ -444,7 +446,7 @@ RULES = (
         words=("include", "require"),
     ),
     _shared("php.sql_concat", ("query", "exec")),
-    _shared("php.weak_hash", ("md5", "sha1")),
+    _shared("php.weak_hash", ("md5", "sha1", "MD5", "SHA1", "Md5", "Sha1")),
     PatternRule("php.tls_verify_off", "php", _TLS, words=("verify", "VERIFY")),
     _shared("php.insecure_random", ("rand", "uniqid")),
     _shared(_CORS_HIGH, ("redentials", "REDENTIALS")),

@@ -225,14 +225,16 @@ written for, not how often they find real vulnerabilities. Measured on 2026-12-2
   tests (`backend/tests/engines/codebase/test_engine.py`) are slower; each was run on its own
   in the same child, and the slowest run is given (engine time, peak memory; host load
   average 2.4-4.3): Go-heavy 17.3 s, 92.5 MB; Java-heavy 18.1 s, 92.7 MB; C/C++-heavy
-  20.5 s, 92.9 MB; JS/TS-heavy 20.6 s, 92.4 MB; Python-heavy 22.6 s, 94.7 MB; PHP-heavy
+  20.5 s, 92.9 MB; JS/TS-heavy 20.6 s, 92.4 MB; Python-heavy 19.4 s (19.5 s wall), 92.4 MB
+  (after the Python call rules were put on two shared queries, host load 3.2-4.4); PHP-heavy
   21.9 s (22.1 s wall), 93.5 MB, and the mixed repository of every language, PHP included,
   16.8 s, 139.8 MB (both measured with PHP at host load 4.2-7.3, a busier machine: the
   other cases were 1-4 s slower at that load); and 1000 Python files of about 49 KB that
   name every Python rule's trigger words and hold 68 lines of addresses in string literals
-  24.1 s (24.3 s wall), 139.1 MB. That last one is close to the engine's 25 s deadline
-  (raised from 20 s when the shared families were added); on a slower or busier machine the
-  files past it are counted as `deadline`. To reproduce the 1000-file figure, run the script on
+  21.4 s (21.6 s wall), 140.3 MB (shared Python queries, host load 3.2-4.4; 24.1-24.9 s
+  before them). PHP-heavy and that last one are the closest to the engine's 25 s deadline (raised from 20 s
+  when the shared families were added); on a slower or busier machine the files past it are
+  counted as `deadline`. To reproduce the 1000-file figure, run the script on
   Linux in a container with the worker's settings, for example
   `docker run --rm --user 10001:10001 --security-opt no-new-privileges:true --security-opt seccomp=deploy/seccomp-worker.json --read-only --tmpfs /tmp -m 1g <image with backend dev dependencies> python scripts/eval_codebase.py`
   (the strict-child line prints the wall time, peak memory and skip counts)

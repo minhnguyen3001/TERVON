@@ -1155,7 +1155,10 @@ RULES |= {
         "An old TLS or SSL version is chosen: CURL_SSLVERSION_TLSv1, _TLSv1_0, _TLSv1_1, "
         "_SSLv2 or _SSLv3, or a STREAM_CRYPTO_METHOD_ SSLv2, SSLv3, TLSv1_0 or TLSv1_1 constant, "
         "given as an argument or array value, or CURLOPT_SSLVERSION set to 1 to 5. These "
-        "versions have known attacks and are turned off by modern clients and servers.",
+        "versions have known attacks and are turned off by modern clients and servers. "
+        "CURL_SSLVERSION_TLSv1 (and 1) means TLS 1.0 or later, so curl may still negotiate up "
+        "to a newer version; it is reported because it allows TLS 1.0 and 1.1 (common in older "
+        "code).",
         "Leave CURLOPT_SSLVERSION unset or use CURL_SSLVERSION_TLSv1_2 or later, and "
         "STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT or later in stream contexts.",
         "TERVON found an old, weak TLS or SSL version.",

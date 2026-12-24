@@ -45,7 +45,8 @@ def _call(names: str, args: str = "") -> str:
     """Calls whose last name part is one of `names`; the callee is captured for `calls`."""
     quoted = " ".join(f'"{n}"' for n in names.split())
     return (
-        "(call function: [(identifier) @name (attribute attribute: (identifier) @name)] @callee"
+        "(call function: [(identifier) @name @n (attribute attribute: (identifier) @name @n)]"
+        " @callee"
         f" {args} (#any-of? @name {quoted})) @hit"
     )
 
@@ -99,13 +100,18 @@ def _not_for_security(hit: Node, source: bytes, _resolve: Resolve) -> bool:
 
 def _by_name(
     rule_id: str,
-    names: str,
-    calls: set[str],
-    args: str = "",
+    calls: set[str] | frozenset[str],
     exempt: Callable[[Node, bytes, Resolve], bool] | None = None,
+    words: tuple[str, ...] = (),
 ) -> PatternRule:
-    query = _call(names, args)
-    return PatternRule(rule_id, "python", query, frozenset(calls), exempt, tuple(names.split()))
+    """A call rule on its group's shared query (_SHARED), taking the names _NAMES gives it."""
+    group = 0 if rule_id in _NAMES[0] else 1
+    names = _NAMES[group][rule_id].split()
+    words = words or tuple(names)
+    shared = _SHARED[group]
+    return PatternRule(
+        rule_id, "python", shared, frozenset(calls), exempt, words, names=frozenset(names)
+    )
 
 
 def _string(value: str) -> str:
@@ -193,10 +199,8 @@ _WEAK_CIPHERS |= {
     for c in ("TripleDES", "ARC4", "Blowfish", "CAST5", "IDEA", "SEED")
 }
 _WEAK_CIPHERS.add("cryptography.hazmat.primitives.ciphers.modes.ECB")
-_WEAK_CIPHER = (
-    _call("new TripleDES ARC4 Blowfish CAST5 IDEA SEED ECB")
-    + '\n(attribute attribute: (identifier) @name (#eq? @name "MODE_ECB")) @hit @callee'
-)
+_CIPHER_NAMES = "new TripleDES ARC4 Blowfish CAST5 IDEA SEED ECB"
+_MODE_ECB = '(attribute attribute: (identifier) @name @n (#eq? @name "MODE_ECB")) @hit @callee'
 _COOKIE_NAMES = '"SESSION_COOKIE_SECURE" "SESSION_COOKIE_HTTPONLY" "CSRF_COOKIE_SECURE"'
 _COOKIE_NAMES += ' "REMEMBER_COOKIE_SECURE" "REMEMBER_COOKIE_HTTPONLY"'
 _COOKIE = "\n".join(
@@ -252,11 +256,26 @@ _PICKLE = {
     f"{m}.{f}" for m in ("pickle", "cPickle", "_pickle", "marshal") for f in ("load", "loads")
 }
 _YAML = {"yaml.load", "yaml.load_all", "yaml.unsafe_load", "yaml.unsafe_load_all"}
+# The call rules in two groups (calls checked on their first argument, and the rest), each one
+# shared query: one walk of one pattern for all their names instead of one pattern per rule.
+# Each rule takes only its own names, so it finds what its own query would.
+_NAMES = (
+    {"py.eval_exec": "eval exec", "py.os_system": "system popen", "py.pickle_load": "load loads"},
+    {
+        "py.yaml_unsafe_load": "load load_all unsafe_load unsafe_load_all",
+        "py.weak_hash": "md5 sha1",
+        "py.tempfile_mktemp": "mktemp",
+        "py.weak_cipher": f"{_CIPHER_NAMES} MODE_ECB",
+        _RANDOM_ID: _RANDOM_NAMES,
+    },
+)
+_SHARED = (
+    _call(" ".join(_NAMES[0].values()), _FIRST),
+    _call(" ".join(n for n in _NAMES[1].values()).replace(" MODE_ECB", "")) + "\n" + _MODE_ECB,
+)
 RULES = (
-    _by_name(
-        "py.eval_exec", "eval exec", {"eval", "exec", "builtins.eval", "builtins.exec"}, _FIRST
-    ),
-    _by_name("py.os_system", "system popen", {"os.system", "os.popen"}, _FIRST),
+    _by_name("py.eval_exec", {"eval", "exec", "builtins.eval", "builtins.exec"}),
+    _by_name("py.os_system", {"os.system", "os.popen"}),
     PatternRule(
         "py.subprocess_shell",
         "python",
@@ -264,17 +283,15 @@ RULES = (
         ' value: (true))) (#eq? @k "shell")) @hit',
         words=("shell",),
     ),
-    _by_name("py.pickle_load", "load loads", _PICKLE, _FIRST),
-    _by_name(
-        "py.yaml_unsafe_load", "load load_all unsafe_load unsafe_load_all", _YAML, "", _safe_loader
-    ),
+    _by_name("py.pickle_load", _PICKLE),
+    _by_name("py.yaml_unsafe_load", _YAML, _safe_loader),
     PatternRule("py.sql_concat", "python", _SQL, words=("execute",)),
-    _by_name("py.weak_hash", "md5 sha1", {"hashlib.md5", "hashlib.sha1"}, "", _not_for_security),
+    _by_name("py.weak_hash", {"hashlib.md5", "hashlib.sha1"}, _not_for_security),
     PatternRule("py.tls_verify_off", "python", _keyword_call("verify", "false"), words=("verify",)),
     PatternRule(
         "py.flask_debug", "python", _keyword_call("debug", "true", "run"), words=("debug",)
     ),
-    _by_name("py.tempfile_mktemp", "mktemp", {"tempfile.mktemp"}),
+    _by_name("py.tempfile_mktemp", {"tempfile.mktemp"}),
     PatternRule("py.bind_all_interfaces", "python", _BIND, words=("0.0.0.0", "'::'", '"::"')),
     PatternRule(_CORS_HIGH, "python", _CORS_CALL, words=("_credentials",)),
     PatternRule(
@@ -283,13 +300,7 @@ RULES = (
     PatternRule(
         "py.tls_old_version", "python", _TLS_OLD, words=("PROTOCOL_", "_METHOD", "TLSVersion")
     ),
-    PatternRule(
-        "py.weak_cipher",
-        "python",
-        _WEAK_CIPHER,
-        frozenset(_WEAK_CIPHERS),
-        words=("Crypto", "cryptography"),
-    ),
+    _by_name("py.weak_cipher", _WEAK_CIPHERS, words=("Crypto", "cryptography")),
     PatternRule(
         "py.cookie_insecure", "python", _COOKIE, words=("secure", "httponly", "SECURE", "HTTPONLY")
     ),
@@ -300,13 +311,7 @@ RULES = (
         frozenset({"jwt.decode", "jose.jwt.decode"}),
         words=("verify_signature", "none"),
     ),
-    PatternRule(
-        _RANDOM_ID,
-        "python",
-        _call(_RANDOM_NAMES),
-        frozenset(f"random.{n}" for n in _RANDOM_NAMES.split()),
-        words=("random",),
-    ),
+    _by_name(_RANDOM_ID, {f"random.{n}" for n in _RANDOM_NAMES.split()}, words=("random",)),
 )
 
 _IMPORTS = (

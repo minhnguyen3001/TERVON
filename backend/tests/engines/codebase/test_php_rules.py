@@ -489,3 +489,30 @@ def test_network_literals_are_read_in_php_strings() -> None:
     findings = CodebaseEngine().analyze(_zip({"a.php": source.encode()})).findings
     got = sorted((f.rule_id, f.line_start) for f in findings if f.line_start)
     assert got == [("net.cleartext_url", 3), ("net.plain_http", 4), ("net.private_ip", 4)]
+
+
+def test_credentials_search_is_linear_on_hostile_whitespace() -> None:
+    # A file with an any-origin header is searched once for an Allow-Credentials: true header.
+    # Two `\s*` around an optional quote backtracked quadratically (40,000 spaces took 7.2 s).
+    for gap in (" ", "' ", "'\t"):
+        filler = "// access-control-allow-credentials:" + gap * 400_000 + "x\n"
+        source = _php("header('Access-Control-Allow-Origin: *');\n" + filler)
+        hits, budget, seconds = _bounded(source)
+        assert hits == [("php.cors_any_origin", 3)] and seconds < 2, (gap, seconds)
+
+
+def test_credentials_in_an_array_header_form_make_the_high_rule() -> None:
+    source = _php(
+        "$h = ['Access-Control-Allow-Credentials' => 'true'];\n"
+        "header('Access-Control-Allow-Origin: *');"
+    )
+    assert _scan(source) == [("php.cors_any_origin_credentials", 4)]
+
+
+def test_weak_hash_names_in_upper_case_are_read() -> None:
+    assert _scan(_php("$h = hash('MD5', $password);")) == [("php.weak_hash", 3)]
+    assert _scan(_php("$h = hash('SHA1', $pass);")) == [("php.weak_hash", 3)]
+
+
+def test_tls_old_version_text_says_tlsv1_negotiates_up() -> None:
+    assert "negotiate" in RULES["php.tls_old_version"].explanation
