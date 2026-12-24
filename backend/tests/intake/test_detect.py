@@ -7,6 +7,7 @@ import zipfile
 import pytest
 
 from tervon.intake.detect import detect_input_type, looks_like_zip
+from tervon.intake.languages import SOURCE_LANGUAGES
 from tervon.intake.types import InputType
 
 PCAP = bytes.fromhex("d4c3b2a1") + b"\x02\x00\x04\x00" + b"\x00" * 16
@@ -103,6 +104,29 @@ def test_zip_with_csproj_is_repository() -> None:
 
 def test_zip_with_unrelated_files_is_file() -> None:
     assert detect_input_type("a.zip", make_zip(["a.txt", "b/c.txt"])) is InputType.FILE
+
+
+@pytest.mark.parametrize(
+    "name", ["main.py", "src/deep/er/app.js", "lib/x.GO", "a\\b.c", "inc/x.hpp"]
+)
+def test_zip_of_loose_source_files_is_repository(name: str) -> None:
+    # No manifest and no .git (the VS Code extension never sends .git): the engine's own
+    # suffix table decides, at any depth.
+    assert detect_input_type("ws.zip", make_zip(["notes.txt", name])) is InputType.REPOSITORY
+
+
+def test_zip_of_text_and_images_only_is_file() -> None:
+    data = make_zip(["a.txt", "img/logo.png", "page.tsx", "docs/readme.md"])
+    assert detect_input_type("a.zip", data) is InputType.FILE
+
+
+def test_detection_uses_the_engines_suffix_table() -> None:
+    from tervon.engines.codebase.files import FileKind, classify
+
+    for suffix, lang in SOURCE_LANGUAGES.items():
+        assert classify(f"x{suffix}", 1).language == lang
+        assert detect_input_type(None, make_zip([f"x{suffix}"])) is InputType.REPOSITORY
+    assert {k.language for k in FileKind if k.language} == set(SOURCE_LANGUAGES.values())
 
 
 def test_project_file_two_levels_deep_is_file() -> None:

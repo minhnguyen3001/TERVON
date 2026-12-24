@@ -6,6 +6,8 @@ from collections.abc import Iterable
 from enum import StrEnum
 from pathlib import PurePosixPath
 
+from tervon.intake.languages import SOURCE_LANGUAGES
+
 MAX_SHOWN_PATH = 256
 HIDDEN = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}  # unicodedata categories never shown
 
@@ -30,26 +32,7 @@ class FileKind(StrEnum):
         return self.value.removeprefix("source:") if self.value.startswith("source:") else None
 
 
-_SOURCE = {
-    ".py": FileKind.PYTHON,
-    ".js": FileKind.JAVASCRIPT,
-    ".mjs": FileKind.JAVASCRIPT,
-    ".cjs": FileKind.JAVASCRIPT,
-    ".jsx": FileKind.JAVASCRIPT,
-    ".ts": FileKind.TYPESCRIPT,
-    ".mts": FileKind.TYPESCRIPT,
-    ".cts": FileKind.TYPESCRIPT,
-    ".java": FileKind.JAVA,
-    ".c": FileKind.C,
-    ".h": FileKind.C,
-    ".cpp": FileKind.CPP,
-    ".cc": FileKind.CPP,
-    ".cxx": FileKind.CPP,
-    ".hpp": FileKind.CPP,
-    ".hh": FileKind.CPP,
-    ".hxx": FileKind.CPP,
-    ".go": FileKind.GO,
-}  # .tsx is not wired in (needs the TSX grammar): it stays "other"
+_SOURCE = {suffix: FileKind(f"source:{lang}") for suffix, lang in SOURCE_LANGUAGES.items()}
 _CPP_SIBLINGS = {".cpp", ".cc", ".hpp"}  # a .h file in the same folder as one is read as C++
 _MANIFESTS = {"requirements.txt", "package.json", "go.mod", "pom.xml"}
 _VENDOR_DIRS = {

@@ -28,9 +28,10 @@ command **TERVON: Check workspace** and confirm, and shows the findings in the P
   check an `Origin` here: Node's `fetch` sends none, and the server's cross-site check only
   applies to browsers.
 - The files are sent as one zip (`workspace.zip`, written with `node:zlib`, no zip library). The
-  server treats it as a repository only if it has a project file (for example `package.json`,
-  `pyproject.toml`, `requirements.txt`, `go.mod`, `pom.xml`, `Makefile`) at the top level;
-  otherwise the output says that no code rules ran.
+  server treats it as a repository when it holds a project file (for example `package.json`)
+  near the top or any file the codebase engine analyses (`.py`, `.js`, `.ts`, `.java`, `.c`,
+  `.cpp`, `.go` and the like). Otherwise, for example a folder of only text and images, the
+  notification warns that no code rules ran.
 - Findings become Problems-panel entries: CRITICAL and HIGH as errors, MEDIUM as warnings, LOW and
   INFO as information; the message is the finding's plain-words text (fixed wording from the
   server's rules table, never the matched code), the code is the rule ID, and the lines are the

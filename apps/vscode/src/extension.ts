@@ -5,6 +5,10 @@ import { placed, SEVERITIES, toDiagnostics, type Finding } from "./diagnostics";
 
 const DEFAULT_SERVER = "http://localhost:3000";
 const BAD_SETTING = `TERVON: the server setting (tervon.serverUrl) must be a bare http or https address such as ${DEFAULT_SERVER}.`;
+/** Fixed warning when the server did not type the upload as a repository: its verdict is then
+ * not a code result, so it is not shown as one. */
+export const NOT_A_REPOSITORY =
+  "TERVON: the server did not treat the upload as a repository (no project file and no source file it reads), so no code rules ran.";
 const SEND = "Send";
 const SHOW_LIST = "Show file list";
 // Same titles as the dashboard's verdict banner; never the word "safe".
@@ -125,18 +129,16 @@ async function checkWorkspace(output: vscode.OutputChannel, problems: vscode.Dia
       (order.length ? `: ${order.map((s) => `${s} ${counts.get(s)}`).join(", ")}.` : "."),
   );
   if (result.findings_truncated === true) output.appendLine("The server listed only its first findings.");
-  if (result.input_type !== "repository") {
-    output.appendLine(
-      "The server did not treat the upload as a repository (it needs a project file such as package.json at the top level), so no code rules ran.",
-    );
-  }
+  const notRepository = result.input_type !== "repository";
+  if (notRepository) output.appendLine(NOT_A_REPOSITORY);
   const notChecked = Array.isArray(result.did_not_check) ? result.did_not_check.filter((s) => typeof s === "string") : [];
   if (notChecked.length) {
     output.appendLine("What TERVON did not check:");
     for (const line of notChecked) output.appendLine(`  ${line.slice(0, 500)}`);
   }
   output.show(true);
-  await vscode.window.showInformationMessage(`TERVON: ${verdict}. ${plural(inFiles, "finding")} in the Problems panel.`);
+  if (notRepository) await vscode.window.showWarningMessage(NOT_A_REPOSITORY);
+  else await vscode.window.showInformationMessage(`TERVON: ${verdict}. ${plural(inFiles, "finding")} in the Problems panel.`);
 }
 
 export function activate(context: vscode.ExtensionContext): void {

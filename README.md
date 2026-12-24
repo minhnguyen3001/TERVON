@@ -17,7 +17,10 @@ includes:
   pasted-page structure (4). It reports a verdict in plain words; it never says "safe": when no
   rule matches it says "No rule matched" and lists what TERVON did not check
 - the **indicator inventory** engine, which lists the indicators found in the input
-- the **codebase** engine, which reads an uploaded repository zip (never runs it), lists its
+- the **codebase** engine, which reads an uploaded repository zip (never runs it; a zip counts
+  as a repository when, by member names only, it has a `.git` folder, a project file such as
+  `package.json` or `pyproject.toml` at the top or under one top folder, or any file with a
+  suffix the engine analyses, such as `.py`, `.js`, `.java`, `.c` or `.go`), lists its
   files, looks for secrets written in its text files (shown masked) and runs 10 pattern rules
   on Python files (eval/exec, os.system, shell=True, pickle and marshal, yaml.load, SQL built
   from text, MD5/SHA-1, verify=False, debug=True, tempfile.mktemp), 9 on JavaScript and

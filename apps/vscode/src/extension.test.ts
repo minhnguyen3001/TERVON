@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as vscode from "./test/vscode";
-import { activate } from "./extension";
+import { activate, NOT_A_REPOSITORY } from "./extension";
 import { collectFiles } from "./collect";
 import { toDiagnostics } from "./diagnostics";
 
@@ -253,4 +253,20 @@ test("test_no_content_logged_to_output_channel", async () => {
   const shown = [vscode.window.showInformationMessage, vscode.window.showErrorMessage].flatMap((m) => m.mock.calls.flat()).join("\n");
   expect(shown).not.toContain("hunter2");
   expect(shown).not.toContain("app/main.py");
+});
+
+test("test_non_repository_answer_warns_in_the_notification_not_no_rule_matched", async () => {
+  const fileTyped = { ...RESULT, input_type: "file", verdict: "no_rule_matched", findings: [] };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit = {}) =>
+      new URL(url).pathname === "/api/v1/analyses/a1" ? reply(200, fileTyped) : server()(url, init),
+    ),
+  );
+  vscode.window.showWarningMessage.mockResolvedValueOnce("Send");
+  await runCommand();
+  expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+  const last = vscode.window.showWarningMessage.mock.calls.at(-1)!;
+  expect(last).toEqual([NOT_A_REPOSITORY]);
+  expect(String(last[0])).not.toContain("No rule matched");
 });

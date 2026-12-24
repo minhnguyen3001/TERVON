@@ -7,8 +7,10 @@ import io
 import re
 import zipfile
 from itertools import islice
+from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
+from tervon.intake.languages import SOURCE_LANGUAGES
 from tervon.intake.types import InputType
 
 _PCAP_MAGICS = (
@@ -86,7 +88,11 @@ def _is_ooxml(names: list[str]) -> bool:
 
 
 def _is_repository(names: list[str]) -> bool:
+    """A `.git` folder or a project file near the top, or any file the codebase engine
+    analyses (a folder of loose source files with no manifest), by member name only."""
     for name in names:
+        if PurePosixPath(name.replace("\\", "/").lower()).suffix in SOURCE_LANGUAGES:
+            return True
         parts = name.split("/")
         # Only top level, or directly under one top-level folder (GitHub zips).
         if len(parts) > 3:
