@@ -984,8 +984,8 @@ def test_member_selection_reads_only_its_range_and_reports_the_member_count() ->
 def test_excluded_members_are_counted_as_engine_crash() -> None:
     item = replace(_selection_repo(), members=MemberSelection(0, 100, (1, 4, 50)))
     rules = _by_rule(CodebaseEngine().analyze(item).findings)
-    assert rules["code.inventory"].evidence == "source:python 4"
-    assert "secret.aws_access_key" not in rules  # f4 was excluded
+    assert rules["code.inventory"].evidence == "source:python 6"  # excluded ones listed too
+    assert "secret.aws_access_key" not in rules  # f4 was excluded, never read
     assert rules["code.truncated"].evidence == "Skipped: engine_crash 2"  # 50 is past the end
 
 

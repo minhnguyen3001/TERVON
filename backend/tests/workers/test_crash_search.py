@@ -86,56 +86,66 @@ def test_one_culprit_is_skipped_and_the_rest_is_analysed() -> None:
     rules = _rules(result)
     assert "secret.aws_access_key" in rules
     assert rules["code.truncated"] == "Skipped: engine_crash 1"
-    assert rules["code.inventory"] == "source:python 9"  # the culprit is not read
+    assert rules["code.inventory"] == "source:python 10"  # the skipped file is listed too
     assert retries == len(child.calls) <= MAX_RETRY_RUNS
     assert child.calls[0][0] == MemberSelection(0, 0)  # the count probe
     assert child.calls[-1][0] == MemberSelection(0, 10, (3,))  # one final run over the rest
 
 
-def test_culprits_in_the_first_and_last_member_are_both_found() -> None:
-    child = FakeChild(10, {0, 9})
-    result, _ = _search(_repo(10, secret_at=5), child)
+def test_one_culprit_in_1000_members_takes_12_runs() -> None:
+    child = FakeChild(1000, {999})
+    result, retries = _search(_repo(1000, secret_at=0), child)
+    rules = _rules(result)
+    assert "secret.aws_access_key" in rules
+    assert rules["code.truncated"] == "Skipped: engine_crash 1"
+    assert retries == 12  # count probe, 10 first-half probes, final run
+    assert child.calls[-1][0] == MemberSelection(0, 1000, (999,))
+
+
+def test_a_final_run_that_still_crashes_starts_a_second_search() -> None:
+    child = FakeChild(10, {0, 9})  # the first and the last member
+    result, retries = _search(_repo(10, secret_at=5), child)
     rules = _rules(result)
     assert "secret.aws_access_key" in rules
     assert rules["code.truncated"] == "Skipped: engine_crash 2"
-    assert child.calls[-1][0] == MemberSelection(0, 10, (0, 9))
+    selections = [m for m, _ in child.calls]
+    assert MemberSelection(0, 10, (0,)) in selections  # the first final run, which crashed
+    assert selections[-1] == MemberSelection(0, 10, (0, 9))
+    assert retries == 10  # count, 3 probes, final (crashes), 4 probes, final
 
 
 def test_a_selection_probe_never_reads_outside_its_range() -> None:
-    child = FakeChild(10, {4})
+    child = FakeChild(10, {1, 6})
     _search(_repo(10), child)
-    probes = [m for m, _ in child.calls[1:-1]]
-    assert probes and all(m is not None and not m.exclude and m.hi <= 10 for m in probes)
+    probes = [m for m, _ in child.calls[1:] if m is not None and m.hi < 10]
+    assert probes and all(m.lo <= c < m.hi for m in probes for c in m.exclude)
 
 
-def test_128_members_fit_the_run_cap_and_256_do_not() -> None:
-    child = FakeChild(128, {127})
-    result, retries = _search(_repo(128, secret_at=0), child)
-    assert _rules(result)["code.truncated"] == "Skipped: engine_crash 1"
-    assert retries == MAX_RETRY_RUNS == 16  # count probe, 2 x 7 halves, final run
-    child = FakeChild(256, {255})
+def test_the_run_cap_stops_a_search_that_needs_more() -> None:
+    child = FakeChild(1000, {0, 999})  # 1 + 10 + 1 + 10 + 1 runs needed
     with pytest.raises(EngineCrashed):
-        _search(_repo(256), child)
-    assert len(child.calls) == MAX_RETRY_RUNS
+        _search(_repo(1000), child)
+    assert len(child.calls) == MAX_RETRY_RUNS == 16
 
 
 def test_eight_culprits_are_skipped_and_nine_fail_as_before(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    child = FakeChild(8, set(range(8)))  # count probe, 2 + 4 + 8 halves, final run: 16
+    monkeypatch.setattr(runner_mod, "MAX_RETRY_RUNS", 1000)  # so only the culprit cap stops it
+    child = FakeChild(8, set(range(8)))
     result, _ = _search(_repo(8), child)
     assert _rules(result)["code.truncated"] == "Skipped: engine_crash 8"
-    monkeypatch.setattr(runner_mod, "MAX_RETRY_RUNS", 1000)  # so only the culprit cap stops it
     child = FakeChild(9, set(range(9)))
     with pytest.raises(EngineCrashed):
         _search(_repo(9), child)
-    assert all(not m.exclude for m, _ in child.calls if m is not None)  # no final run
+    assert all(len(m.exclude) <= 8 for m, _ in child.calls if m is not None)
 
 
 def test_a_crash_no_single_member_explains_fails_as_before() -> None:
-    child = FakeChild(10, {2, 7}, together=True)  # neither half crashes alone
+    child = FakeChild(10, {2, 7}, together=True)  # only both together crash it
     with pytest.raises(EngineCrashed):
         _search(_repo(10), child)
+    assert len(child.calls) < MAX_RETRY_RUNS  # stops when the search ends on a skipped member
 
 
 def test_a_crashing_count_probe_fails_as_before() -> None:

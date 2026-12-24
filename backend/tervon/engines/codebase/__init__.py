@@ -11,8 +11,9 @@ source line, cut and cleaned (patterns.py). A .h file is read as C++ when a .cpp
 file shares its folder (files.cpp_folders), else as C. Dependency manifests (manifests.py)
 give `package` indicators, the first MAX_PACKAGES different ones in file order, and a
 `code.dependencies` finding with counts by ecosystem only. With a MemberSelection (the
-runner's crash search) only the selected members of the sorted walk are read, the excluded ones
-are counted as engine_crash, and the result carries the member count. Finding paths go through
+runner's crash search) only the selected members of the sorted walk are read; the excluded ones
+are counted as engine_crash and by kind in the inventory (from path and size only), and the
+result carries the member count. Finding paths go through
 display_path. Other finding text here is fixed and carries counts and fixed kind names only,
 never names or content from the input.
 """
@@ -22,6 +23,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import PurePosixPath
 
 from tervon.engines.base import AnalysisInput, EngineResult, FindingData, MemberSelection, Severity
 from tervon.engines.codebase.budget import Budget, SkipReason
@@ -96,18 +98,18 @@ class CodebaseEngine:
         cpp = cpp_folders(files)  # from every member, so a selection reads .h files the same way
         names = sorted(files)
         total = len(names)
-        if (selection := item.members) is not None:
-            names = _select(names, selection, budget)
         counts: Counter[FileKind] = Counter()
+        if (selection := item.members) is not None:
+            names, skipped = _select(names, selection, budget)
+            for path in skipped:  # in the inventory too, by kind (path and size only)
+                counts[_kind(path, files.pop(path), cpp)] += 1
         hits: list[FindingData] = []
         analysed = 0
         packages = _Packages()
         manifests_read = 0
         for path in names:
             data = files.pop(path)  # free each member once read
-            kind = classify(path, len(data), cpp)
-            if kind not in _NOT_TEXT and b"\x00" in data[:_BINARY_SNIFF]:
-                kind = FileKind.BINARY
+            kind = _kind(path, data, cpp)
             counts[kind] += 1
             if kind in _SKIPPED_KINDS:
                 budget.skip(_SKIPPED_KINDS[kind])
@@ -191,14 +193,25 @@ def _dependencies(manifests_read: int, packages: Mapping[str, str]) -> str | Non
     return f"Manifests read {manifests_read}; packages listed: {listed}"
 
 
-def _select(names: list[str], selection: MemberSelection, budget: Budget) -> list[str]:
-    """The members [lo, hi) of the sorted walk minus the excluded ones; excluded members that
-    exist are counted as engine_crash (files that crashed the analyser in an earlier run)."""
+def _kind(path: str, data: bytes, cpp: frozenset[PurePosixPath]) -> FileKind:
+    kind = classify(path, len(data), cpp)
+    if kind not in _NOT_TEXT and b"\x00" in data[:_BINARY_SNIFF]:
+        return FileKind.BINARY
+    return kind
+
+
+def _select(
+    names: list[str], selection: MemberSelection, budget: Budget
+) -> tuple[list[str], list[str]]:
+    """The members [lo, hi) of the sorted walk minus the excluded ones, and the excluded ones
+    in that range, counted as engine_crash (files that made the analyser stop in an earlier
+    run; they are skipped, never read)."""
     end = min(selection.hi, len(names))
     excluded = {i for i in selection.exclude if selection.lo <= i < end}
     if excluded:
         budget.skip(SkipReason.ENGINE_CRASH, len(excluded))
-    return [names[i] for i in range(selection.lo, end) if i not in excluded]
+    kept = [names[i] for i in range(selection.lo, end) if i not in excluded]
+    return kept, [names[i] for i in sorted(excluded)]
 
 
 def _test_twin(hit: RawHit) -> RawHit:

@@ -5,8 +5,8 @@ echo it) goes into logs, events or Analysis.error. Those only get fixed phrases,
 and exception type names.
 
 When the codebase child crashes (a file the parse sampling let through can take more memory
-than the child has), without_crashing_files finds the members that crash it on their own and
-runs it once more without them; see there.
+than the child has), without_crashing_files finds members that make it stop and runs it once
+more without them, skipped and counted; see there.
 """
 
 import logging
@@ -52,7 +52,7 @@ Runner = Callable[[Engine, AnalysisInput, float], EngineResult]
 
 RETRY_MESSAGE = "codebase engine crashed; retrying without some files"  # the event, fixed
 MAX_RETRY_RUNS = 16  # extra child runs after a crash: count probe, probes, final run
-MAX_CULPRITS = MAX_EXCLUDED  # members that crash the child on their own
+MAX_CULPRITS = MAX_EXCLUDED  # members skipped because the child stopped on them
 
 _FINAL = ("succeeded", "failed", "expired")
 _TEXT_LEN = 500  # Analysis.error and AnalysisEvent.message
@@ -77,17 +77,20 @@ def without_crashing_files(
     on_retry: Callable[[], None],
     timeout_s: float,
 ) -> EngineResult:
-    """After the codebase child crashed on `item`: find the members that crash it on their own
-    and return one normal run over all the others (they are counted as engine_crash).
+    """After the codebase child crashed on `item`: find members that make it stop and return
+    one normal run over all the others (the skipped ones are counted as engine_crash).
 
     Probe runs only answer "does this selection crash?"; nothing from them is kept. A count
-    probe (an empty selection) gets the member count, then each crashing range is split in
-    half and both halves probed, recursing into the halves that crash; a single member that
-    crashes is a culprit. Gives up with EngineCrashed (the failure without this search) after
-    MAX_RETRY_RUNS child runs, after 2 x `timeout_s` seconds (each child gets at most what is
-    left), when a child times out or isolation fails, past MAX_CULPRITS culprits, when a range
-    crashes but neither half does, or when the final run crashes. `on_retry` runs before each
-    child (the runner emits an AnalysisEvent, so the reaper sees activity)."""
+    probe (an empty selection) gets the member count n. Then an adaptive binary search over a
+    range known to crash: probe its first half; if that crashes, search it, else search the
+    second half without probing it (it is taken to crash). The single member this ends on is a
+    culprit. The final run over all members but the culprits is also the check: if it crashes
+    too, the search starts again over [0, n) without the culprits found so far. One culprit in
+    1,000 members costs 12 runs (count probe, 10 probes, final run). Gives up with
+    EngineCrashed (the failure without this search) after MAX_RETRY_RUNS child runs, after
+    2 x `timeout_s` seconds (each child gets at most what is left), when a child times out or
+    isolation fails, or past MAX_CULPRITS culprits. `on_retry` runs before each child (the
+    runner emits an AnalysisEvent, so the reaper sees activity)."""
     end = time.monotonic() + 2 * timeout_s
     runs = 0
 
@@ -111,24 +114,23 @@ def without_crashing_files(
     counted = run(MemberSelection(0, 0))
     if counted is None or not counted.members:
         raise EngineCrashed(None)
+    n = counted.members
     culprits: list[int] = []
-    crashing = [(0, counted.members)]  # ranges known to crash, searched depth first
-    while crashing:
-        lo, hi = crashing.pop()
-        if hi - lo == 1:
-            culprits.append(lo)
-            if len(culprits) > MAX_CULPRITS:
-                raise EngineCrashed(None)
-            continue
-        mid = (lo + hi) // 2
-        halves = [(a, b) for a, b in ((lo, mid), (mid, hi)) if run(MemberSelection(a, b)) is None]
-        if not halves:  # only members together crash it: no file to skip
-            raise EngineCrashed(None)
-        crashing.extend(reversed(halves))  # the first half next
-    final = run(MemberSelection(0, counted.members, tuple(sorted(culprits))))
-    if final is None:
-        raise EngineCrashed(None)
-    return final
+    while True:  # [0, n) without the culprits crashes
+        lo, hi = 0, n
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            inside = tuple(c for c in culprits if lo <= c < mid)
+            if run(MemberSelection(lo, mid, inside)) is None:
+                hi = mid
+            else:
+                lo = mid  # taken to crash: the final run checks it
+        if lo in culprits or len(culprits) >= MAX_CULPRITS:
+            raise EngineCrashed(None)  # nothing new to skip, or too many
+        culprits.append(lo)
+        final = run(MemberSelection(0, n, tuple(sorted(culprits))))
+        if final is not None:
+            return final
 
 
 class _EngineFailed(Exception):
