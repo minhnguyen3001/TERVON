@@ -664,3 +664,50 @@ RULES |= {
         "TERVON found unsafe.Pointer, which turns off Go's memory checks for that code.",
     ),
 }
+
+
+_NET_LIMITS = (
+    " TERVON reads only the start of each string literal, as written (not comments, not "
+    "addresses later in the text, not addresses built from parts or read from settings), and "
+    "it did not run the code or connect to the address."
+)
+
+
+def _net(severity: Severity, cwe: str, explanation: str, remediation: str, plain: str) -> Rule:
+    return Rule(severity, cwe, "network", explanation + _NET_LIMITS, remediation, plain)
+
+
+RULES |= {
+    "net.cleartext_url": _net(
+        Severity.LOW,
+        "CWE-319",
+        "A string starts with an ftp:// or telnet:// address on a host that is not local "
+        "(localhost, 127.x.x.x, ::1, 0.0.0.0, example.com, .org and .net and names ending in "
+        ".test, .local, .example, .invalid or .localhost are local). FTP and Telnet send "
+        "everything, passwords included, as clear text, so anyone on the network path can read "
+        "or change it.",
+        "Use an encrypted protocol instead: SFTP or FTPS for files, SSH for remote shells.",
+        "TERVON found an FTP or Telnet address, which sends data and passwords unencrypted.",
+    ),
+    "net.plain_http": _net(
+        Severity.INFO,
+        "CWE-319",
+        "A string starts with an http:// address on a host that is not local (as for "
+        "net.cleartext_url) and is not a schema, namespace or XML parser feature name "
+        "(www.w3.org, schemas.*, purl.org, xmlns.com, ns.adobe.com, xml.org, apache.org/xml/, "
+        "or an xmlns value). Plain HTTP is not encrypted; "
+        "it is common for links and documentation, so this is listed only.",
+        "Use https:// where the program sends or fetches data over the address.",
+        "TERVON listed an unencrypted http:// address written in the code.",
+    ),
+    "net.private_ip": _net(
+        Severity.INFO,
+        "CWE-1051",
+        "A string is a private IPv4 address (10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16), "
+        "with or without a port, or starts with an address on one. An address written into the "
+        "code ties it to one network and breaks when that changes; it is common in examples and "
+        "local setups, so this is listed only.",
+        "Read addresses from configuration or the environment instead of writing them in the code.",
+        "TERVON listed a private network address written in the code.",
+    ),
+}

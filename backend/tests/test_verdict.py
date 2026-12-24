@@ -121,6 +121,8 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
         "Files in build, dist, target and other vendored folders",
         "Files in UTF-16 or other encodings with zero bytes (read as binary, never scanned)",
         "Passwords written inside web addresses (https://user:password@host)",
+        "Web addresses in comments, after the start of a string, built from parts or read "
+        "from settings, and whether an address is reachable",
         "Whether the files are malware (any zip holding a source file is checked as code)",
         "Code security rules for languages other than Python, JavaScript, TypeScript, Java, C, "
         "C++ and Go",

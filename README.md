@@ -40,14 +40,22 @@ runs on your own machine (Docker); there is no public TERVON site. It includes:
   file is in the same folder, else as C) and 6 on Go files (exec.Command with `sh -c` or
   `bash -c` on text not written out, Query/Exec with SQL built by `+` or fmt.Sprintf on any
   receiver, InsecureSkipVerify true, MD5/SHA-1, math/rand in a file that imports a `crypto/`
-  package, every unsafe.Pointer; imports are resolved, dot imports are not). It also lists the
+  package, every unsafe.Pointer; imports are resolved, dot imports are not). In the string
+  literals of those seven languages (only from the start of a string; comments, addresses
+  later in a string and addresses built from parts are not read) 3 network rules look for
+  clear-text addresses: `ftp://` and `telnet://` to a host that is not local (LOW; localhost,
+  127.x, `::1`, `0.0.0.0`, example.com/.org/.net and `.test`, `.local`, `.example`, `.invalid`
+  and `.localhost` names are local), plain `http://` to such a host, other than schema names
+  such as www.w3.org, XML parser feature names or an `xmlns` value (INFO), and private IPv4
+  addresses, 10/8, 172.16/12 and 192.168/16, as a whole string or an address's host (INFO).
+  It also lists the
   packages named in `requirements.txt` (lines pinned with `==`), `package.json` (dependencies
   and devDependencies), `go.mod` (require lines) and `pom.xml` (dependencies, version only
   when written out) as `package` indicators (`ecosystem:name@version`, at most 5,000 and 4 MB
   of names per repository, manifests up to 1 MB; XML with a DTD is refused). This is an
   inventory only: the packages are not checked for known vulnerabilities. The rules table
-  (`backend/tervon/engines/codebase/rules.py`) holds 61 rule ids: these 48 security and secret
-  rules, 9 `.test_path` twins (the same rule under test, fixture, example or docs folders,
+  (`backend/tervon/engines/codebase/rules.py`) holds 64 rule ids: these 51 security, secret and
+  network rules, 9 `.test_path` twins (the same rule under test, fixture, example or docs folders,
   listed as INFO) and 4 `code.*` summaries (inventory, dependencies, nothing analysed,
   skipped). If the isolated codebase child crashes (for example by using more memory than it
   has), the worker runs a binary search over the file list in walk order (each probe runs
@@ -152,34 +160,37 @@ variables listed at the top of the script override those commands.
 ### Synthetic evaluation of the codebase rules
 
 `scripts/eval_codebase.py` runs the codebase engine on a **synthetic** corpus
-(`backend/tests/engines/codebase/corpus/`): 301 short snippets written by hand for this
+(`backend/tests/engines/codebase/corpus/`): 319 short snippets written by hand for this
 evaluation, not taken from any real project, at least 3 vulnerable and 3 clean (near-miss)
-snippets for each of the 48 security and secret rules, and the same snippets under a `tests/`
-folder for the 9 lowered `.test_path` twins. The snippets were written together with
-the rules, so these numbers say how the rules behave on the shapes they were written for, not
-how often they find real vulnerabilities. Measured on 2026-12-24:
+snippets for each of the 51 security, secret and network rules, and the same snippets
+under a `tests/` folder for the 9 lowered `.test_path` twins. The snippets were written
+together with the rules, so these numbers say how the rules behave on the shapes they were
+written for, not how often they find real vulnerabilities. Measured on 2026-12-24:
 
-- vulnerable snippets: 185, detected 171, missed 14. Every miss is one of 13 extra snippets
+- vulnerable snippets: 194, detected 180, missed 14. Every miss is one of 13 extra snippets
   written in shapes the rules do not follow: 12 in shapes listed as limits in the rule notes
   (a SQL query built on an earlier line in Python, JavaScript and Go, `hashlib.new`,
   `session.verify = False`, `app.debug = True`, `spawn` with `shell: true`,
   `insertAdjacentHTML`, a StringBuilder query, ProcessBuilder with `sh -c`, `DigestUtils`,
   `crypto.MD5`) and a type-annotated assignment, `db_password: str = "..."`, which the generic
   secret rule misses (counted twice: the rule and its `.test_path` twin)
-- clean snippets: 171, false hits 10 (sanitised HTML given to innerHTML and
+- clean snippets: 180, false hits 10 (sanitised HTML given to innerHTML and
   dangerouslySetInnerHTML, a filtered ObjectInputStream, a SQL table name from a constant, MD5
   for an ETag, Math.random in a function named like a token, a code check for a private-key
   header and a URL path under a password-like name; the last two counted twice, twin included)
-- 61.1 false positives per 1,000 functions on the clean corpus (8 findings in 131 functions,
+- 58.0 false positives per 1,000 functions on the clean corpus (8 findings in 138 functions,
   counted with tree-sitter)
 - a 1000-file, 49.8 MB synthetic repository made of whole repeats of the corpus snippets:
-  9.34 s, 9.41 s and 9.43 s wall (three runs), peak memory 94.4 to 94.5 MB, in the strict
-  child (512 MB, 30 s), Linux arm64 in Docker on a Mac (x86 not measured; one re-run after
-  the final fixes on 2026-12-24: 9.49 s, 95.0 MB). The engine hit its
-  caps on this repository (`Skipped: finding_cap 12512, rule_cap 96004, secret_cap 21501`; no
-  deadline), so it is not a worst case: the language-heavy synthetic worst cases in the engine
-  tests (`backend/tests/engines/codebase/test_engine.py`, one per language) take 18 to 19 s in
-  the same child, against the engine's 20 s deadline. To reproduce, run the script on Linux in
+  9.45 s, 9.41 s and 9.45 s wall (three runs, after the network rules were added), peak
+  memory 95.8 MB, in the strict child (512 MB, 30 s), Linux arm64 in Docker on a Mac (x86 not
+  measured). The engine hit its caps on this repository (`Skipped: finding_cap 12569,
+  rule_cap 96750, secret_cap 21501`; no deadline), so it is not a worst case: the
+  language-heavy synthetic worst cases in the engine tests
+  (`backend/tests/engines/codebase/test_engine.py`, one per language) take 15 to 19 s in the
+  same child, against the engine's 20 s deadline, and a synthetic repository of 1000
+  Python files of about 49 KB that name every Python rule's trigger words and hold 68 lines of
+  addresses in string literals each reached that deadline (20.0 s; the files past it are
+  counted as `deadline`). To reproduce, run the script on Linux in
   a container with the worker's settings, for example
   `docker run --rm --user 10001:10001 --security-opt no-new-privileges:true --security-opt seccomp=deploy/seccomp-worker.json --read-only --tmpfs /tmp -m 1g <image with backend dev dependencies> python scripts/eval_codebase.py`
   (the strict-child line prints the wall time, peak memory and skip counts)

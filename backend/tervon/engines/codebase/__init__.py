@@ -7,13 +7,14 @@ counted in a `code.truncated` finding. Every text file (not binary, vendored or 
 scanned for secrets (secrets.py): a secret's evidence is its masked value. A parsed file in a
 language with pattern rules (lang_python.py, lang_javascript.py, lang_java.py, lang_c.py,
 lang_go.py) is scanned by them, also when its tree has syntax errors; their evidence is the
-source line, cut and cleaned (patterns.py). A .h file is read as C++ when a .cpp, .cc or .hpp
-file shares its folder (files.cpp_folders), else as C. Dependency manifests (manifests.py)
-give `package` indicators, the first MAX_PACKAGES different ones in file order, and a
-`code.dependencies` finding with counts by ecosystem only. With a MemberSelection (the
-runner's crash search) only the selected members of the sorted walk are read; the excluded ones
-are counted as engine_crash and by kind in the inventory (from path and size only), and the
-result carries the member count. Finding paths go through
+source line, cut and cleaned (patterns.py). Their string literals are also checked for
+clear-text network addresses (literals.py), with the same evidence. A .h file is read as C++
+when a .cpp, .cc or .hpp file shares its folder (files.cpp_folders), else as C. Dependency
+manifests (manifests.py) give `package` indicators, the first MAX_PACKAGES different ones in
+file order, and a `code.dependencies` finding with counts by ecosystem only. With a
+MemberSelection (the runner's crash search) only the selected members of the sorted walk are
+read; the excluded ones are counted as engine_crash and by kind in the inventory (from path
+and size only), and the result carries the member count. Finding paths go through
 display_path. Other finding text here is fixed and carries counts and fixed kind names only,
 never names or content from the input.
 """
@@ -25,6 +26,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import PurePosixPath
 
+import tree_sitter
+
 from tervon.engines.base import AnalysisInput, EngineResult, FindingData, MemberSelection, Severity
 from tervon.engines.codebase.budget import Budget, SkipReason
 from tervon.engines.codebase.files import FileKind, classify, cpp_folders, display_path
@@ -33,6 +36,7 @@ from tervon.engines.codebase.lang_go import scan as scan_go
 from tervon.engines.codebase.lang_java import scan as scan_java
 from tervon.engines.codebase.lang_javascript import scan as scan_javascript
 from tervon.engines.codebase.lang_python import scan as scan_python
+from tervon.engines.codebase.literals import scan_literals
 from tervon.engines.codebase.manifests import (
     MAX_MANIFEST_BYTES,
     MAX_PACKAGE_REPLY_BYTES,
@@ -64,6 +68,7 @@ _SCANNERS: dict[str, Callable[..., list[RawHit]]] = {  # pattern-rule scan of a 
     "cpp": partial(scan_c, "cpp"),
     "go": scan_go,
 }
+_ONCE_PER_FILE = (SkipReason.DEADLINE, SkipReason.TOO_DEEP)
 _TEST_TWINS = {"java.insecure_random"}  # lowered under test folders, like secrets (rules.py)
 _RANK = {severity: rank for rank, severity in enumerate(Severity)}  # INFO lowest
 
@@ -134,11 +139,9 @@ class CodebaseEngine:
                 analysed += 1
                 if tree.root_node.has_error:
                     budget.skip(SkipReason.PARSE_ERROR)  # an ERROR tree is never treated as clean
-                if scanner := _SCANNERS.get(kind.language):
-                    found = scanner(tree, data, budget)
-                    if in_test_path(path):
-                        found = [_test_twin(h) for h in found]
-                    hits.extend(_finding(path, h) for h in found)
+                hits.extend(
+                    _finding(path, h) for h in _scan(path, kind.language, tree, data, budget)
+                )
                 del tree  # one tree at a time
         deps = _dependencies(manifests_read, packages.listed)
         findings = report(hits, budget, counts, analysed, deps)
@@ -212,6 +215,23 @@ def _select(
         budget.skip(SkipReason.ENGINE_CRASH, len(excluded))
     kept = [names[i] for i in range(selection.lo, end) if i not in excluded]
     return kept, [names[i] for i in sorted(excluded)]
+
+
+def _scan(
+    path: str, language: str, tree: tree_sitter.Tree, data: bytes, budget: Budget
+) -> list[RawHit]:
+    """The language's pattern rules, then the string-literal rules. A file both scans stop on
+    (deadline, too_deep) is counted once: those reasons count files."""
+    before = {reason: budget.skipped[reason] for reason in _ONCE_PER_FILE}
+    scanner = _SCANNERS.get(language)
+    found = scanner(tree, data, budget) if scanner else []
+    found += scan_literals(language, tree, data, budget)
+    for reason, count in before.items():
+        if budget.skipped[reason] > count + 1:  # never set a zero entry: it would be listed
+            budget.skipped[reason] = count + 1
+    if in_test_path(path):
+        found = [_test_twin(h) for h in found]
+    return found
 
 
 def _test_twin(hit: RawHit) -> RawHit:

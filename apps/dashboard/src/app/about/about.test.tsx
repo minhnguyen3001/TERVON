@@ -31,6 +31,9 @@ describe("About page", () => {
     expect(codebase).not.toMatch(/vulnerab/i);
     // A repository with nothing analysed never gets the plain "no rule matched" wording.
     expect(codebase).toContain("the result says nothing was analysed, not that no rule matched");
+    // The clear-text address checks on string literals (net.* rules).
+    expect(codebase).toContain("checks for clear-text addresses: ftp:// and telnet:// addresses to hosts that are not local are findings");
+    expect(codebase).toContain("plain http:// addresses and private IP addresses (10.x, 172.16-31.x, 192.168.x) are listed as information only");
     // Languages with code rules today are not listed as coming.
     expect(ENGINES_COMING.join(" ")).not.toMatch(/Java|C\+\+|\bC\b|\bGo\b/);
   });

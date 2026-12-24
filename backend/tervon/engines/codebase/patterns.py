@@ -151,7 +151,7 @@ def _snippet(source: bytes, start: int) -> str:
     raw = line.decode("utf-8", "replace")
     # Checked on the line past the cut, raw and without hidden characters: if in doubt, hide.
     dropped = "".join(c for c in raw if unicodedata.category(c) not in HIDDEN)
-    if scan_secrets("", raw) or scan_secrets("", dropped):
+    if scan_secrets("", raw) or (dropped != raw and scan_secrets("", dropped)):
         return _SECRET_LINE
     return clean_text(raw, SNIPPET)
 
