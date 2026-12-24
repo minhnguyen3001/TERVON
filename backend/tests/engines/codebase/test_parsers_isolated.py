@@ -13,7 +13,7 @@ from tervon.engines.base import AnalysisInput
 from tervon.engines.codebase.parsers import _MAX_US_PER_BYTE, LANGUAGES, get_parser, parse
 from tervon.intake.types import InputType
 from tervon.workers.isolation import EngineCrashed, run_isolated
-from tests.engines.codebase.sources import DEPTH, HELLO, NESTED, REALISTIC_SIZES, UNITS
+from tests.engines.codebase.sources import DEPTH, HELLO, REALISTIC_SIZES, UNITS, max_depth, nested
 
 HELPERS = ("tests.engines.codebase.parser_engines",)
 MB = 1_000_000
@@ -69,10 +69,13 @@ def test_parser_is_cached_and_unknown_language_raises() -> None:
 
 @pytest.mark.parametrize("language", sorted(EXPECTED_ROOT))
 def test_deeply_nested_source_does_not_crash(language: str) -> None:
-    for source in NESTED:
-        root = parse(language, source).root_node  # a tree, often an ERROR root: no crash
+    depths = []
+    for source in nested(language):
+        root = parse(language, source).root_node  # a tree, sometimes an ERROR root: no crash
         assert root.type in (EXPECTED_ROOT[language], "ERROR")
-        assert root.end_byte == 2 * DEPTH
+        assert root.end_byte == len(source)
+        depths.append(max_depth(root))
+    assert max(depths) >= DEPTH  # at least one input really nests DEPTH levels deep
 
 
 @linux_only
@@ -80,7 +83,10 @@ def test_parse_runs_in_strict_child() -> None:
     result = run_isolated("t_parse_all", _item(b""), 30, 512 * MB, "strict", extra_modules=HELPERS)
     out = json.loads(result.findings[0].evidence)
     for language, root in EXPECTED_ROOT.items():
-        assert out[language] == [root, False, [2 * DEPTH] * len(NESTED)]
+        hello_type, hello_error, end_bytes, depth = out[language]
+        assert [hello_type, hello_error] == [root, False]
+        assert end_bytes == [len(source) for source in nested(language)]
+        assert depth >= DEPTH, language
 
 
 def test_realistic_files_of_new_grammars_parse_under_the_cost_limit() -> None:
@@ -91,7 +97,10 @@ def test_realistic_files_of_new_grammars_parse_under_the_cost_limit() -> None:
     )
     out = json.loads(result.findings[0].evidence)
     rss = [None if v is None else f"{v / MB:.1f} MB" for v in (out["rss_loaded"], out["rss_end"])]
-    print(f"\n[measured] {sys.platform} mode={MODE}, {len(LANGUAGES)} parsers, resident {rss}")
+    print(
+        f"\n[measured] {sys.platform} mode={MODE}, {len(LANGUAGES)} parsers, resident size "
+        f"(not peak) after loading {rss[0]}, after all parses {rss[1]}"
+    )
     for language in UNITS:
         stats = out[language]
         us = sorted(stats["us"])

@@ -1,5 +1,7 @@
 """Synthetic sources shared by the parser tests and the test engines (no registration here)."""
 
+from typing import Any
+
 HELLO = {
     "python": b'print("hello")\n',
     "javascript": b'console.log("hello");\n',
@@ -17,6 +19,29 @@ HELLO = {
 }
 DEPTH = 10_000
 NESTED = (b"(" * DEPTH + b")" * DEPTH, b"[" * DEPTH + b"]" * DEPTH, b"{" * DEPTH + b"}" * DEPTH)
+# Bare brackets are only text in PHP (no <?php) and an error at HCL's top level, so those two
+# get a wrapper that puts the brackets where the grammar really nests them.
+_NESTED_WRAP = {"php": (b"<?php ", b";"), "hcl": (b"a = ", b"\n")}
+
+
+def nested(language: str) -> tuple[bytes, ...]:
+    head, tail = _NESTED_WRAP.get(language, (b"", b""))
+    return tuple(head + source + tail for source in NESTED)
+
+
+def max_depth(node: Any) -> int:
+    """Depth of the deepest node under a tree-sitter node, walked without recursion."""
+    cursor, depth, deepest = node.walk(), 0, 0
+    while True:
+        if cursor.goto_first_child():
+            depth += 1
+            deepest = max(deepest, depth)
+            continue
+        while not cursor.goto_next_sibling():
+            if not cursor.goto_parent():
+                return deepest
+            depth -= 1
+
 
 # Synthetic, realistic-shaped source units (written for these tests, not taken from any project).
 # `{n}` is replaced by a counter so repeated units declare distinct names.
@@ -221,8 +246,6 @@ def realistic(language: str, size: int) -> bytes:
     unit, parts, total, n = UNITS[language], [], 0, 0
     while total < size:
         part = unit.replace(b"{n}", str(n).encode())
-        if language == "php" and n:
-            part = part.removeprefix(b"<?php\n").replace(b"namespace ", b"<?php\nnamespace ", 1)
         parts.append(part)
         total, n = total + len(part), n + 1
     return b"".join(parts)

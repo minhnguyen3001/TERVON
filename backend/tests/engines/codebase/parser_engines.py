@@ -13,7 +13,14 @@ from tervon.engines.base import AnalysisInput, EngineResult, FindingData, Severi
 from tervon.engines.codebase import CodebaseEngine
 from tervon.engines.codebase.parsers import LANGUAGES, get_parser, parse, parse_bounded
 from tervon.intake.types import InputType
-from tests.engines.codebase.sources import HELLO, NESTED, REALISTIC_SIZES, UNITS, realistic
+from tests.engines.codebase.sources import (
+    HELLO,
+    REALISTIC_SIZES,
+    UNITS,
+    max_depth,
+    nested,
+    realistic,
+)
 
 
 def _peak_rss_bytes() -> int:
@@ -42,7 +49,8 @@ class _Base:
 
 
 class ParseAll(_Base):
-    """Parses a hello world and the deeply nested inputs in every language; reports root types."""
+    """Parses a hello world and the deeply nested inputs in every language; reports root types,
+    end bytes and the deepest node."""
 
     name = "t_parse_all"
 
@@ -50,8 +58,9 @@ class ParseAll(_Base):
         out = {}
         for language in LANGUAGES:
             hello = parse(language, HELLO[language]).root_node
-            nested = [parse(language, src).root_node.end_byte for src in NESTED]
-            out[language] = [hello.type, hello.has_error, nested]
+            roots = [parse(language, src).root_node for src in nested(language)]
+            depth = max(max_depth(root) for root in roots)
+            out[language] = [hello.type, hello.has_error, [r.end_byte for r in roots], depth]
         return _result(json.dumps(out))
 
 
