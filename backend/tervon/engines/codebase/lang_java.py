@@ -27,6 +27,12 @@ is reported, whatever the numbers are for (the engine lowers it to INFO when any
 path is named test, tests, fixtures, examples or docs); `String.format(Locale.US, ...)` fires
 because Locale.US is a name. A DTD setting written in a comment with its value counts as
 hardening (a possible miss).
+Network, TLS, cookie and token rules read only values written out in the call or annotation.
+NOT detected: `@CrossOrigin` with no origins (Spring's default), origins held in a constant or
+read from settings. A CORS builder chain over several lines is reported on the chain's first
+line; `setAllowCredentials(true)` and `addAllowedOrigin("*")` in separate statements give the
+LOW rule, not the HIGH one (only one chain is read). Known false positives: any
+`new InetSocketAddress("0.0.0.0", ...)`, also one that is never bound.
 """
 
 import re
@@ -432,7 +438,7 @@ RULES = (
         _CORS_LOW,
         "java",
         _CORS_ALONE,
-        words=("CrossOrigin", "llowedOrigin", "ccess-Control-Allow-Origin"),
+        words=("CrossOrigin", "llowedOrigin", "ccess-"),
     ),
     PatternRule(
         "java.tls_old_version",

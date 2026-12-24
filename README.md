@@ -27,7 +27,8 @@ runs on your own machine (Docker); there is no public TERVON site. It includes:
   keys assigned in code; shown masked) and runs 18 pattern rules
   on Python files (eval/exec, os.system, shell=True, pickle and marshal, yaml.load, SQL built
   from text, MD5/SHA-1, verify=False, debug=True, tempfile.mktemp, and the shared families
-  below plus the random module in a function named like a token, secret or password), 15 on
+  below plus the random module in a function whose name has token, secret, password, nonce,
+  salt or API key as a whole part, such as `csrf_token` or `makeToken`), 15 on
   JavaScript and TypeScript files (eval and new Function, child_process exec, innerHTML and
   document.write, dangerouslySetInnerHTML, SQL built from text, rejectUnauthorized off,
   Math.random for tokens, MD5/SHA-1, jwt.decode without verify or the `none` algorithm, and
@@ -37,9 +38,12 @@ runs on your own machine (Docker); there is no public TERVON site. It includes:
   java.util.Random, and the shared families below; classes are matched by name, import lines
   are not read), 12 on C and C++ files (gets, strcpy/strcat/stpcpy/wcscpy, sprintf/vsprintf,
   scanf/fscanf/sscanf `%s` with no width, system/popen and printf/fprintf/syslog formats not
-  written out, tmpnam/tempnam/mktemp, OpenSSL MD4/MD5/SHA-1, `SSL_VERIFY_NONE` and curl's
-  VERIFYPEER/VERIFYHOST set to 0, and the shared families below; functions are matched by
-  name, macros are not expanded; a `.h` file is read as C++ when a `.cpp`, `.cc` or `.hpp`
+  written out, tmpnam/tempnam/mktemp, OpenSSL MD4/MD5/SHA-1, `SSL_VERIFY_NONE` in a file
+  that also connects as a client (it is the usual server setting; a connect call in another
+  file is not looked for) and curl's VERIFYPEER/VERIFYHOST set to 0, and the shared families
+  below; no rules yet for random numbers used as secrets or SQL built from strings in C and
+  C++, or for deserialising untrusted data in JavaScript, TypeScript, Go, C and C++;
+  functions are matched by name, macros are not expanded; a `.h` file is read as C++ when a `.cpp`, `.cc` or `.hpp`
   file is in the same folder, else as C) and 13 on Go files (exec.Command with `sh -c` or
   `bash -c` on text not written out, Query/Exec with SQL built by `+` or fmt.Sprintf on any
   receiver, InsecureSkipVerify true, MD5/SHA-1, math/rand in a file that imports a `crypto/`
@@ -57,7 +61,8 @@ runs on your own machine (Docker); there is no public TERVON site. It includes:
   HttpOnly flag written out as false (MEDIUM) and JSON Web Tokens accepted without a signature
   (PyJWT `verify_signature: False` or `algorithms=["none"]`, jjwt unsecured parsing and
   auth0 `Algorithm.none()`, golang-jwt `SigningMethodNone`; HIGH; JavaScript keeps its
-  existing rule). In the string
+  existing rule). The listen, cross-origin, TLS-version and cookie rules are shown in the
+  network category. In the string
   literals of those seven languages (only from the start of a string; comments, addresses
   later in a string and addresses built from parts are not read) 3 network rules look for
   clear-text addresses: `ftp://` and `telnet://` to a host that is not local (LOW; localhost,
@@ -199,19 +204,21 @@ written for, not how often they find real vulnerabilities. Measured on 2026-12-2
 - 34.0 false positives per 1,000 functions on the clean corpus (8 findings in 235 functions,
   counted with tree-sitter; the 96 clean snippets added for the shared families gave none)
 - a 1000-file, 49.8 MB synthetic repository made of whole repeats of the corpus snippets:
-  11.67 s, 11.52 s and 11.59 s wall (three runs, after the shared network, crypto and
-  session rules were added; host load average 2.2-2.9), peak memory 94.6 MB, in the strict child (512 MB, 30 s), Linux arm64 in Docker on a Mac (x86 not
-  measured). The engine hit its caps on this repository (`Skipped: finding_cap 11216,
-  rule_cap 101928, secret_cap 11544`; no deadline), so it is not a worst case: the
-  language-heavy synthetic worst cases in the engine tests
-  (`backend/tests/engines/codebase/test_engine.py`, one per language) take 17 to 23 s in the
-  same child (Go 17.3, Java 17.7, C/C++ 20.1, JS/TS 20.6, Python 22.1 s engine time; host
-  load average 2.6-3.2), against the engine's 25 s deadline (raised from 20 s when these
-  rules were added), and a synthetic repository of 1000 Python files of about 49 KB that name
-  every Python rule's trigger words and hold 68 lines of addresses in string literals takes
-  23.9-24.0 s, close to that deadline (on a slower or busier machine the files past it are
-  counted as `deadline`). To reproduce, run the script on Linux in
-  a container with the worker's settings, for example
+  11.67 s, 11.52 s, 11.59 s and 11.49 s wall (four runs, after the shared network, crypto
+  and session rules were added; host load average 2.2-2.9), peak memory 94.6 MB, in the strict
+  child (512 MB, 30 s), Linux arm64 in Docker on a Mac (x86 not measured). The engine hit
+  its caps on this repository (`Skipped: finding_cap 11216, rule_cap 101854, secret_cap
+  11544`; no deadline), so it is not a worst case. The synthetic worst cases in the engine
+  tests (`backend/tests/engines/codebase/test_engine.py`) are slower; each was run on its own
+  in the same child, and the slowest run is given (engine time, peak memory; host load
+  average 2.4-4.3): Go-heavy 17.3 s, 92.5 MB; Java-heavy 18.1 s, 92.7 MB; C/C++-heavy
+  20.5 s, 92.9 MB; JS/TS-heavy 20.6 s, 92.4 MB; Python-heavy 22.6 s, 94.7 MB; the mixed
+  repository of every language 15.3 s, 139.0 MB; and 1000 Python files of about 49 KB that
+  name every Python rule's trigger words and hold 68 lines of addresses in string literals
+  24.1 s (24.3 s wall), 139.1 MB. That last one is close to the engine's 25 s deadline
+  (raised from 20 s when the shared families were added); on a slower or busier machine the
+  files past it are counted as `deadline`. To reproduce the 1000-file figure, run the script on
+  Linux in a container with the worker's settings, for example
   `docker run --rm --user 10001:10001 --security-opt no-new-privileges:true --security-opt seccomp=deploy/seccomp-worker.json --read-only --tmpfs /tmp -m 1g <image with backend dev dependencies> python scripts/eval_codebase.py`
   (the strict-child line prints the wall time, peak memory and skip counts)
 

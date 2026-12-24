@@ -55,6 +55,9 @@ _CODE_DID_NOT_CHECK = (
     "C and C++ macros (not expanded) and calls through function pointers",
     "Cookie, cross-origin, TLS, token and listen settings left at a library's default or set "
     "outside the code (only values written out in the call, object or annotation are read)",
+    "Random numbers used as secrets and SQL built from strings in C and C++, and "
+    "deserialising of untrusted data in JavaScript, TypeScript, Go, C and C++ (no rule "
+    "for these yet)",
 )
 SKIPPED = "Parts of this input that were past a size or nesting limit"
 SKIP_RULES = ("email.truncated", "engine.truncated", "code.truncated")

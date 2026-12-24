@@ -15,6 +15,12 @@ Known false positives: strcpy, strcat, stpcpy, wcscpy, sprintf, vsprintf, gets, 
 tempnam and mktemp are reported on every call, whatever the sizes; a translated format
 (`printf(gettext("x"))`) counts as not written out; code in every preprocessor branch is read,
 also under `#if 0`.
+Network, TLS, cipher and hash rules: SSL_VERIFY_NONE is reported only in a file that also
+connects as a client (SSL_connect, a *_client_method or SSL_set_connect_state), since it is
+the usual server setting; a client whose connect call is in another file is missed. NOT
+detected: random numbers used as secrets, SQL built from strings, deserialising untrusted
+data (no C rule for these), ciphers chosen by name (`EVP_get_cipherbyname`). Known false positives:
+INADDR_ANY and in6addr_any are reported wherever they are used, not only in bind().
 """
 
 import re
@@ -195,7 +201,25 @@ def _rules(language: str) -> tuple[PatternRule, ...]:
 
 
 RULES = _rules("c") + _rules("cpp")
+_CLIENT = re.compile(rb"SSL_connect|_client_method|SSL_set_connect_state")
+
+
+def _server_only(client: list[bool], hit: Node, source: bytes, _resolve: Resolve) -> bool:
+    """SSL_VERIFY_NONE is the usual setting on a TLS server (it asks no client certificate), so
+    it is kept only in a file that also connects as a client; curl is always a client. The
+    file is searched once (`client` is the file's)."""
+    function = hit.child_by_field_name("function")
+    if (
+        function is not None
+        and source[function.start_byte : function.end_byte] == b"curl_easy_setopt"
+    ):
+        return False
+    if not client:
+        client.append(_CLIENT.search(source) is not None)
+    return not client[0]
 
 
 def scan(language: str, tree: tree_sitter.Tree, source: bytes, budget: Budget) -> list[RawHit]:
-    return run_rules(language, tree, source, RULES, budget)
+    exempt = partial(_server_only, [])
+    rules = [r._replace(exempt=exempt) if r.rule_id == "c.tls_verify_off" else r for r in RULES]
+    return run_rules(language, tree, source, rules, budget)

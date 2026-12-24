@@ -488,3 +488,24 @@ def test_clean_flask_app_bound_to_localhost_has_no_low() -> None:
     item = AnalysisInput(InputType.REPOSITORY, "r.zip", buf.getvalue(), ())
     findings = CodebaseEngine().analyze(item).findings
     assert [f.rule_id for f in findings if f.severity is not Severity.INFO] == []
+
+
+@pytest.mark.parametrize(
+    ("name", "fires"),
+    [
+        ("token", True),
+        ("make_token", True),
+        ("csrf_token", True),
+        ("makeToken", True),
+        ("new_password", True),
+        ("api_key", True),
+        ("tokenize", False),  # "token" is not a whole part of the name
+        ("salted_list", False),
+        ("secretary", False),
+    ],
+)
+def test_insecure_random_needs_a_whole_secret_word_in_the_function_name(
+    name: str, fires: bool
+) -> None:
+    source = f"import random\ndef {name}(t):\n    return random.choice(t)\n"
+    assert _hits(source) == ([("py.insecure_random", 3)] if fires else [])

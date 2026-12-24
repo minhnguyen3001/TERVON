@@ -14,6 +14,11 @@ value, md5.New or sha1.New passed as a function value (`hmac.New(sha1.New, k)`),
 Known false positives: Query, QueryRow, QueryContext, QueryRowContext, Exec and ExecContext on
 any receiver count, and `InsecureSkipVerify: true` in any composite literal; past 1,000 x.New
 or x.Sum calls in one file the rest are counted as rule_cap, not examined.
+Network, TLS, cipher, cookie and token rules read only values written out in the literal or
+call. NOT detected: cors options built in a variable or a function, MinVersion left unset
+(Go's default is TLS 1.2). Known false positives: SigningMethodNone or
+UnsafeAllowNoneSignatureType anywhere is reported, also in a check that refuses it (no callee
+or import check), and any Listen address starting with 0.0.0.0: or [::]:.
 """
 
 from functools import partial
@@ -269,7 +274,7 @@ RULES = (
     ),
     PatternRule("go.bind_all_interfaces", "go", _BIND, words=('"0.0.0.0:', '"[::]:')),
     PatternRule(_CORS_HIGH, "go", _CORS, words=("AllowCredentials",)),
-    PatternRule(_CORS_LOW, "go", _CORS_ALONE, words=("cors", "ccess-Control-Allow-Origin")),
+    PatternRule(_CORS_LOW, "go", _CORS_ALONE, words=("cors", "ccess-")),
     PatternRule(
         "go.tls_old_version", "go", _TLS_OLD, words=("VersionTLS10", "VersionTLS11", "VersionSSL30")
     ),

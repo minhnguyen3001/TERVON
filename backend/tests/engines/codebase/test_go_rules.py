@@ -474,3 +474,8 @@ def test_cors_literal_with_many_entries_is_read_once_and_capped() -> None:
     t0 = time.perf_counter()
     assert _scan(source, budget) == []  # the origin is past the items read
     assert time.perf_counter() - t0 < 5 and budget.skipped == {"rule_cap": 1}
+
+
+def test_lowercase_cors_header_fires_in_a_file_without_the_word_cors() -> None:
+    source = _go('w.Header().Set("access-control-allow-origin", "*")')
+    assert _scan(source) == [("go.cors_any_origin", 3)]

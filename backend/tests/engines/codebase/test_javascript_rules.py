@@ -495,3 +495,9 @@ def test_clean_express_app_bound_to_localhost_has_no_low() -> None:
     item = AnalysisInput(InputType.REPOSITORY, "r.zip", buf.getvalue(), ())
     findings = CodebaseEngine().analyze(item).findings
     assert [f.rule_id for f in findings if f.severity is not Severity.INFO] == []
+
+
+@pytest.mark.parametrize("language", ("javascript", "typescript"))
+def test_lowercase_cors_header_fires_in_a_file_without_the_word_cors(language: str) -> None:
+    source = "function h(res) {\n  res.setHeader('access-control-allow-origin', '*');\n}\n"
+    assert _scan(language, source) == [("js.cors_any_origin", 2)]

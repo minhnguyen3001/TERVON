@@ -101,8 +101,8 @@ CASES = [
     ),
     (
         "c.tls_verify_off",
-        _fn("SSL_CTX_set_verify(x, SSL_VERIFY_NONE, NULL);"),
-        _fn("SSL_CTX_set_verify(x, SSL_VERIFY_PEER, NULL);"),
+        _fn("SSL_CTX_set_verify(x, SSL_VERIFY_NONE, NULL); SSL_connect(s);"),
+        _fn("SSL_CTX_set_verify(x, SSL_VERIFY_PEER, NULL); SSL_connect(s);"),
     ),
     (
         "c.tls_verify_off",
@@ -352,3 +352,17 @@ def test_header_is_cpp_only_next_to_a_cpp_file() -> None:
     inventory = CodebaseEngine().analyze(_zip(repo)).findings
     counts = next(f.evidence for f in inventory if f.rule_id == "code.inventory")
     assert "source:c 5" in counts and "source:cpp 3" in counts
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+@pytest.mark.parametrize(
+    "client", ("SSL_connect(s);", "m = TLS_client_method();", "SSL_set_connect_state(s);")
+)
+def test_verify_none_fires_only_in_a_file_that_connects_as_a_client(
+    client: str, language: str
+) -> None:
+    off = "SSL_CTX_set_verify(x, SSL_VERIFY_NONE, NULL);"
+    assert _scan(_fn(off + " " + client), language) == [("c.tls_verify_off", 2)]
+    # SSL_VERIFY_NONE is the usual setting on a TLS server: a server-only file gives nothing.
+    server = _fn(off + " m = TLS_server_method(); SSL_accept(s);")
+    assert _scan(server, language) == []

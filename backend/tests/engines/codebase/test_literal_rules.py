@@ -315,3 +315,19 @@ def test_cleartext_url_in_test_folders_is_info_and_does_not_make_review() -> Non
     item = AnalysisInput(InputType.REPOSITORY, "r.zip", _zip({"src/m.py": data}), ())
     found = {f.rule_id for f in CodebaseEngine().analyze(item).findings}
     assert "net.cleartext_url" in found  # outside test folders it stays LOW
+
+
+def test_network_families_have_the_network_category_and_the_rest_code() -> None:
+    families = {
+        "bind_all_interfaces",
+        "cors_any_origin_credentials",
+        "cors_any_origin",
+        "tls_old_version",
+        "cookie_insecure",
+    }
+    for rule_id, rule in RULES.items():
+        family = rule_id.split(".")[1]
+        if rule_id.startswith("secret."):
+            continue
+        want = "network" if family in families or rule_id.startswith("net.") else "code"
+        assert rule.category == want, rule_id

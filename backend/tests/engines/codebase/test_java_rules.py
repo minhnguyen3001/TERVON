@@ -694,3 +694,8 @@ def test_cors_chain_deep_in_a_tree_is_counted() -> None:
     budget = Budget(60)
     assert _scan(_method(deep), budget) == []  # past the walk: counted, not reported
     assert budget.skipped == {"rule_cap": 1}
+
+
+def test_lowercase_cors_header_fires_in_a_file_without_the_word_cors() -> None:
+    source = _method('r.setHeader("access-control-allow-origin", "*");')
+    assert _scan(source) == [("java.cors_any_origin", 2)]

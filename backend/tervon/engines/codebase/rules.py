@@ -851,7 +851,10 @@ RULES |= {
         Severity.HIGH,
         "CWE-295",
         "Certificate checks are turned off: SSL_CTX_set_verify or SSL_set_verify with "
-        "SSL_VERIFY_NONE, or curl_easy_setopt with CURLOPT_SSL_VERIFYPEER, "
+        "SSL_VERIFY_NONE in a file that also connects as a client (SSL_connect, a "
+        "*_client_method or SSL_set_connect_state; SSL_VERIFY_NONE is the usual setting on a "
+        "server, and a client connection made in another file is not looked for), or "
+        "curl_easy_setopt with CURLOPT_SSL_VERIFYPEER, "
         "CURLOPT_SSL_VERIFYHOST or their CURLOPT_PROXY_ forms set to 0. Anyone on the network "
         "path can then read or change the traffic.",
         "Use SSL_VERIFY_PEER (with a trust store) and leave curl's VERIFYPEER at 1 and "
@@ -1066,3 +1069,14 @@ RULES["net.cleartext_url.test_path"] = RULES["net.cleartext_url"]._replace(
     + " It is in a test, fixture, example or docs folder, where addresses are usually test "
     "data.",
 )
+
+# Shown as network findings, like net.* (display only; severity and text are unchanged).
+_NETWORK_FAMILIES = (
+    "bind_all_interfaces",
+    "cors_any_origin_credentials",
+    "cors_any_origin",
+    "tls_old_version",
+    "cookie_insecure",
+)
+for _id in [i for i in RULES if i.split(".")[1] in _NETWORK_FAMILIES]:
+    RULES[_id] = RULES[_id]._replace(category="network")

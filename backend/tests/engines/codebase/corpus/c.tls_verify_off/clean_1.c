@@ -1,6 +1,7 @@
 // SYNTHETIC evaluation snippet for TERVON: invented code, not from any real project.
 #include <openssl/ssl.h>
 
-void verify_peer(SSL_CTX *ctx) {
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+int serve(SSL_CTX *ctx, SSL *s) {
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+    return SSL_accept(s);
 }

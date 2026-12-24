@@ -16,6 +16,12 @@ Known false positives (measured on the synthetic corpus, scripts/eval_codebase.p
 and dangerouslySetInnerHTML given cleaned HTML (`DOMPurify.sanitize(html)`), Math.random in a
 function named like a token for another use (`tokenRefreshDelay` jitter), createHash('md5')
 for a non-security use such as an ETag.
+Network, TLS, cipher and cookie rules read only values written out in the call or object.
+NOT detected: settings left at a library default (`cors()`, `app.listen(3000)`), options held
+in a variable, headers set through other helpers. Known false positives: `origin: true`
+counts as any origin (cors reflects every origin), and Math.random in a function whose name
+only contains token, secret or passw (`tokenize`) is reported (js.math_random_secret matches
+any part of the name).
 """
 
 import re
@@ -329,7 +335,7 @@ def _rules(language: str) -> tuple[PatternRule, ...]:
         ),
         PatternRule("js.bind_all_interfaces", language, _BIND, words=("0.0.0.0", "'::'", '"::"')),
         PatternRule(_CORS_HIGH, language, _CORS_CALL, words=("credentials",)),
-        PatternRule(_CORS_LOW, language, _CORS_ALONE, words=("cors", "ccess-Control-Allow-Origin")),
+        PatternRule(_CORS_LOW, language, _CORS_ALONE, words=("cors", "ccess-")),
         PatternRule(
             "js.tls_old_version",
             language,
