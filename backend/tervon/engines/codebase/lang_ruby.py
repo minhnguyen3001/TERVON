@@ -298,11 +298,14 @@ def _false(node: Node | None, source: bytes) -> bool:
 _HTTP_CLIENTS = frozenset(
     {b"HTTParty", b"Faraday", b"Excon", b"RestClient", b"Typhoeus", b"HTTPX", b"HTTP"}
 )
+_CAMEL = re.compile(rb"([a-z0-9])([A-Z])")
+_URL_PART = re.compile(rb"(?:^|_)ur[il]s?(?:_|$)")  # url or uri as a whole part of a name
 
 
 def _http_call(call: Node | None, source: bytes) -> bool:
     """A call that looks like an HTTP client's: its receiver names a client library, or its
-    first argument is an http(s) URL string or a variable or method named like a URL."""
+    first argument is an http(s) URL string or a variable or method named like a URL (url or
+    uri as a whole snake_case or camelCase part: base_url, endpointUrl, @uri; not curl)."""
     if call is None or call.type != "call":
         return False
     if _HTTP_CLIENTS.intersection(_receiver(call, source).split(b"::")):
@@ -315,8 +318,8 @@ def _http_call(call: Node | None, source: bytes) -> bool:
         first = first.child_by_field_name("method")
     if first is None or first.type not in ("identifier", "instance_variable"):
         return False
-    name = _head(first, source, 64).lower()
-    return b"url" in name or b"uri" in name
+    name = _CAMEL.sub(rb"\1_\2", _head(first, source, 64).lstrip(b"@")).lower()
+    return _URL_PART.search(name) is not None
 
 
 def _verify_pair(pair: Node, source: bytes) -> bool:

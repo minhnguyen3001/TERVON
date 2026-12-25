@@ -45,6 +45,7 @@ STRING_NODES: dict[str, frozenset[str]] = {
     "go": frozenset({"interpreted_string_literal", "raw_string_literal"}),
     "php": frozenset({"string", "encapsed_string"}),
     "ruby": frozenset({"string"}),
+    "rust": frozenset({"string_literal", "raw_string_literal"}),
 }
 MAX_STRING = 2048  # bytes of a literal, quotes included
 
@@ -52,14 +53,15 @@ _RULES = ("net.cleartext_url", "net.plain_http", "net.private_ip")
 _SCHEME_RULE = {b"ftp": 0, b"telnet": 0, b"http": 1}
 _HINTS = (b"://", b"10.", b"172.", b"192.")  # file prefilter (`in` is much faster than a regex)
 _IPV4 = rb"(?:\d{1,3}\.){3}\d{1,3}"
-# One match per string: its prefix (r, b, f, u8, L, R...), opening quote (C++ raw: R"delim( )
-# and spaces, then either an address with a host written out in full (followed by `:`, `/`,
-# `?`, `#`, a quote, a backslash, a space or the end) or a whole-string IPv4 address and port.
+# One match per string: its prefix (r, b, f, u8, L, R...), opening quote (C++ raw: R"delim(,
+# Rust raw: r#") and spaces, then either an address with a host written out in full (followed
+# by `:`, `/`, `?`, `#`, a quote, a backslash, a space or the end) or a whole-string IPv4
+# address and port.
 _START = re.compile(
-    rb'[A-Za-z0-9]*?(?:R"[^(\s"\\]{0,16}\(|"""|\'\'\'|["\'`])\s*(?:'
+    rb'[A-Za-z0-9]*?(?:R"[^(\s"\\]{0,16}\(|"""|\'\'\'|["\'`]|#{1,8}")\s*(?:'
     rb"([A-Za-z][A-Za-z0-9+.-]*)://(?:[^\s/?#@\"'`]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)"
     rb"(?=[:/?#\"'`)\\\s]|\Z)"
-    rb"|(" + _IPV4 + rb")(?::\d{1,5})?(?:[\"'`]{1,3}|\)[^\"\s]{0,16}\")\Z)"
+    rb"|(" + _IPV4 + rb")(?::\d{1,5})?(?:[\"'`]{1,3}#{0,8}|\)[^\"\s]{0,16}\")\Z)"
 )
 _IS_IPV4 = re.compile(_IPV4)
 _LOCAL_HOSTS = {b"[::1]", b"0.0.0.0", b"localhost"}

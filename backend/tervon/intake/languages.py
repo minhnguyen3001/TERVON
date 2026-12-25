@@ -24,4 +24,5 @@ SOURCE_LANGUAGES: dict[str, str] = {
     ".go": "go",
     ".php": "php",
     ".rb": "ruby",
+    ".rs": "rust",
 }  # .tsx is not wired in (needs the TSX grammar): it stays "other"

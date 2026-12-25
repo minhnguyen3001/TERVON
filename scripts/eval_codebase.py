@@ -71,6 +71,7 @@ FUNCTION_NODES = {  # named tree-sitter node types counted as one function each
     "go": {"function_declaration", "method_declaration", "func_literal"},
     "php": {"function_definition", "method_declaration", "anonymous_function", "arrow_function"},
     "ruby": {"method", "singleton_method", "lambda"},
+    "rust": {"function_item", "closure_expression"},
 }
 MIN_VARIANTS = 3
 MB = 1_000_000

@@ -1404,6 +1404,175 @@ RULES |= {
     ),
 }
 
+_RS_LIMITS = (
+    " TERVON matches each call as written in the Rust syntax tree, an associated function by "
+    "its path's last name and a method by its name on any receiver; it does not follow values "
+    "across statements or files, resolve use aliases or expand macros (it reads only the "
+    "strings and names in a macro's arguments), and it did not run the code."
+)
+_RS_BUILT = (
+    "a format! call built from parts: its format string has an inline {name} placeholder or "
+    "its other arguments hold a lower-case name (a variable, field, function or method) or "
+    "self (TERVON does not check what the value holds)"
+)
+
+
+def _rs(severity: Severity, cwe: str, explanation: str, remediation: str, plain: str) -> Rule:
+    return _code(severity, cwe, explanation, remediation, plain, _RS_LIMITS)
+
+
+RULES |= {
+    "rust.unsafe_block": _rs(
+        Severity.INFO,
+        "CWE-242",
+        "An unsafe block is used (each line is reported; TERVON does not check what it does; "
+        "unsafe fn, unsafe impl and unsafe code inside a macro are not reported). It turns off "
+        "some of Rust's memory checks for that code, so a mistake there can read or write the "
+        "wrong memory. It is normal in low-level code and bindings, so this is listed only.",
+        "Keep unsafe blocks small, write down why each one is sound (a SAFETY: comment), and "
+        "use a checked API where one exists.",
+        "TERVON listed an unsafe block, where Rust's memory checks are turned off.",
+    ),
+    "rust.shell_command": _rs(
+        Severity.HIGH,
+        "CWE-78",
+        "Command::new starts a shell (sh, bash, zsh, dash, ksh, fish, cmd, powershell or pwsh, "
+        "also with a path) and, in the same call chain, an arg or args gives it -c (or -lc, "
+        "-Command, /C) followed by an argument that is not written out (it holds a lower-case "
+        "name, or is a format! call that does). The shell reads that text as a command, so if "
+        "any part comes from outside, an attacker can change the command or add their own. "
+        "Command::new of any other program is not reported.",
+        'Run the program itself, Command::new("git").arg("log").arg(r), so no shell reads '
+        "the arguments, and check every argument against what you expect.",
+        "TERVON found code that runs a shell command built from text that can change.",
+    ),
+    "rust.tls_verify_off": _rs(
+        Severity.HIGH,
+        "CWE-295",
+        "Certificate checks are turned off: danger_accept_invalid_certs(true) or "
+        "danger_accept_invalid_hostnames(true) (reqwest, native-tls), or OpenSSL's "
+        "set_verify(SslVerifyMode::NONE) in a file that makes client connections (it names "
+        "SslConnector or tls_client). Anyone on the network path can then read or change the "
+        "traffic.",
+        "Leave verification on (the default). For a private certificate authority, add its "
+        "certificate with add_root_certificate or the connector's CA file.",
+        "TERVON found a connection that does not check the server's certificate.",
+    ),
+    "rust.weak_hash": _rs(
+        Severity.MEDIUM,
+        "CWE-327",
+        "MD5 or SHA-1 is used: an md5:: function (md5::compute), a function of the Md5 or "
+        "Sha1 type (Md5::new, Sha1::digest), MessageDigest::md5() or sha1(), or "
+        "openssl::sha::sha1. Both are broken for security uses such as passwords, signatures "
+        "or integrity checks.",
+        "Use SHA-256 or stronger (sha2::Sha256, MessageDigest::sha256()); for passwords use a "
+        "password hash such as argon2 or bcrypt.",
+        "TERVON found a weak hash function (MD5 or SHA-1).",
+    ),
+    "rust.sql_format": _rs(
+        Severity.HIGH,
+        "CWE-89",
+        "The first argument of a query call (sqlx query, query_as, query_scalar, raw_sql, "
+        "diesel sql_query, or a query, execute, execute_batch, batch_execute, simple_query, "
+        "query_one, query_opt, query_raw, query_row, query_map, prepare or prepare_cached "
+        "method on any receiver) is "
+        + _RS_BUILT
+        + ", also under & or .as_str(). If any part comes from outside, an attacker can change "
+        "the query. sqlx's query! macros are checked when the program is built and are not "
+        "reported.",
+        'Use placeholders and pass the values separately: sqlx::query("... WHERE id = $1")'
+        ".bind(id), rusqlite params![], or sqlx::query! with the values as arguments.",
+        "TERVON found what looks like a database query built by putting text into it, which "
+        "can allow SQL injection.",
+    ),
+    "rust.bind_all_interfaces": _rs(
+        Severity.INFO,
+        "CWE-1327",
+        "A server is set to listen on every network interface: TcpListener::bind, "
+        "UdpSocket::bind or Server::bind, a bind, bind_rustls or bind_openssl method (actix) "
+        'or warp\'s run, or SocketAddr::from or new, is given "0.0.0.0" or "[::]" (with a '
+        "port, in a tuple or parsed), [0, 0, 0, 0] or Ipv4Addr::UNSPECIFIED. Anyone who can "
+        "reach the machine can then reach the service. It is normal for servers and inside "
+        "containers, so this is listed only.",
+        "Listen on 127.0.0.1 unless the service must be reached from other machines, and put "
+        "it behind a firewall or proxy when it must.",
+        "TERVON listed a server set to listen on every network interface.",
+    ),
+    "rust.cors_any_origin_credentials": _rs(
+        Severity.HIGH,
+        "CWE-942",
+        "Cross-origin access is open to every origin with credentials: actix-cors "
+        "Cors::permissive() or tower-http CorsLayer::very_permissive() (both allow "
+        "credentials), or an any-origin setting (as for rust.cors_any_origin) in a file that "
+        "also allows credentials (allow_credentials(true), supports_credentials() or an "
+        "Access-Control-Allow-Credentials header, anywhere in the file, comments included). "
+        "Any web site a signed-in user visits can then send requests with the user's cookies "
+        "and read the answers.",
+        "List the exact origins that may call the service, and allow credentials only for those.",
+        "TERVON found cross-origin access open to every web site with the user's cookies.",
+    ),
+    "rust.cors_any_origin": _rs(
+        Severity.LOW,
+        "CWE-942",
+        "Cross-origin access is open to every origin: tower-http CorsLayer::permissive() or "
+        "allow_origin(Any), AllowOrigin::any() or mirror_request(), actix-cors "
+        'allow_any_origin(), allowed_origin("*") or send_wildcard(), or an '
+        'Access-Control-Allow-Origin header set to "*" (header, insert, insert_header, '
+        "append_header or append). Any web site can read the answers; that is fine for public "
+        "data, not for anything private.",
+        "List the exact origins that may call the service, unless the data is public.",
+        "TERVON found cross-origin access open to every web site.",
+    ),
+    "rust.cookie_insecure": _rs(
+        Severity.MEDIUM,
+        "CWE-614",
+        "A cookie's Secure or HttpOnly flag is written out as false: set_secure, "
+        "set_http_only, with_secure or with_http_only (tower-sessions), cookie_secure or "
+        "cookie_http_only (actix-session) given false, or secure(false) or http_only(false) "
+        "where the 500 bytes before name a cookie or session (Cookie::build). Without Secure "
+        "the cookie is also sent over plain HTTP; without HttpOnly page scripts can read it, "
+        "so a cross-site scripting bug can steal the session (CWE-1004). Flags left out are "
+        "not reported.",
+        "Set secure(true) and http_only(true) (and same_site) on session and login cookies, "
+        "and serve the site over HTTPS.",
+        "TERVON found a cookie with its Secure or HttpOnly protection turned off.",
+    ),
+    "rust.tls_old_version": _rs(
+        Severity.MEDIUM,
+        "CWE-326",
+        "An old TLS or SSL version is chosen: OpenSSL's set_min_proto_version or "
+        "set_max_proto_version given SslVersion::TLS1, TLS1_1 or SSL3, or native-tls "
+        "min_protocol_version or max_protocol_version given Protocol::Tlsv10, Tlsv11 or "
+        "Sslv3. These versions have known attacks and are turned off by modern clients and "
+        "servers (rustls does not offer them).",
+        "Leave the version unset, or set the minimum to TLS 1.2 (SslVersion::TLS1_2, "
+        "Protocol::Tlsv12) or later.",
+        "TERVON found an old, weak TLS or SSL version.",
+    ),
+    "rust.weak_cipher": _rs(
+        Severity.MEDIUM,
+        "CWE-327",
+        "A weak cipher or ECB mode is used: OpenSSL's Cipher::des_*, rc2_*, rc4, bf_*, "
+        "cast5_*, idea_* or seed_* or any *_ecb cipher, a function of a RustCrypto Des, "
+        "TdesEde2, TdesEde3, TdesEee2, TdesEee3, Rc2, Rc4, Blowfish, Cast5 or Idea type, or "
+        "ecb::Encryptor or Decryptor (or a mode's Encryptor or Decryptor of one of those "
+        "types). These ciphers are broken or too weak, and ECB shows patterns in the data.",
+        "Use an authenticated cipher such as AES-GCM (aes-gcm, Cipher::aes_256_gcm()) or "
+        "ChaCha20-Poly1305 with a new random nonce for every message.",
+        "TERVON found a weak or badly configured cipher.",
+    ),
+    "rust.jwt_no_verify": _rs(
+        Severity.HIGH,
+        "CWE-347",
+        "jsonwebtoken's Validation::insecure_disable_signature_validation() is called, or "
+        "dangerous_insecure_decode (older versions) reads a token. The token's signature is "
+        "then not checked, so anyone can write a token that is accepted.",
+        "Verify every token: decode::<Claims>(&token, &key, &Validation::new(Algorithm::HS256)) "
+        "with the algorithm you use, and never turn signature checks off.",
+        "TERVON found a JSON Web Token read without checking its signature.",
+    ),
+}
+
 _NET_LIMITS = (
     " TERVON reads only the start of each string literal, as written (not comments, not "
     "addresses later in the text, not addresses built from parts or read from settings), and "

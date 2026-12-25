@@ -125,6 +125,10 @@ def test_ruby_suffix_typed_repository() -> None:
     assert detect_input_type("app.zip", make_zip(["views/a.html.erb"])) is InputType.FILE
 
 
+def test_rust_suffix_typed_repository() -> None:
+    assert detect_input_type("crate.zip", make_zip(["src/main.rs"])) is InputType.REPOSITORY
+
+
 def test_zip_of_text_and_images_only_is_file() -> None:
     data = make_zip(["a.txt", "img/logo.png", "page.tsx", "docs/readme.md"])
     assert detect_input_type("a.zip", data) is InputType.FILE

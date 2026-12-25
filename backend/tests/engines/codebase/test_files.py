@@ -23,6 +23,8 @@ from tervon.engines.codebase.files import FileKind, classify, cpp_folders
         ("views/page.phtml", FileKind.OTHER),  # templates are not parsed
         ("app/models/user.rb", FileKind.RUBY),
         ("app/views/users/show.html.erb", FileKind.OTHER),  # ERB templates are not parsed
+        ("src/main.rs", FileKind.RUST),
+        ("target/debug/build/out.rs", FileKind.VENDOR),  # Cargo's build folder
         ("requirements.txt", FileKind.MANIFEST),
         ("web/package.json", FileKind.MANIFEST),
         ("go.mod", FileKind.MANIFEST),

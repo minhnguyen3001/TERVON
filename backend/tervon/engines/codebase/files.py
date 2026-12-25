@@ -22,6 +22,7 @@ class FileKind(StrEnum):
     GO = "source:go"
     PHP = "source:php"
     RUBY = "source:ruby"
+    RUST = "source:rust"
     MANIFEST = "manifest"
     BINARY = "binary"
     VENDOR = "vendor"

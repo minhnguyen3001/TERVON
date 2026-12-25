@@ -350,7 +350,7 @@ def _worst_case_repository() -> bytes:
     unit = b"var a=[1,2,3].map(function(x){return x*2});"
     files = {"repo/web/dense.js": unit * (MB // len(unit))}
     ext = {"python": "py", "javascript": "js", "typescript": "ts", "java": "java", "c": "c"}
-    ext |= {"cpp": "cpp", "go": "go", "php": "php", "ruby": "rb"}
+    ext |= {"cpp": "cpp", "go": "go", "php": "php", "ruby": "rb", "rust": "rs"}
     languages = sorted(ext)
     files["repo/src/hostile.java"] = HOSTILE["X.java"]
     for i in range(998):
@@ -1241,6 +1241,124 @@ def test_ruby_match_heavy_files_in_strict_child() -> None:
     )
     assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 18
     for rule_id in ("rb.eval", "rb.shell_interpolation", "rb.cookie_insecure"):
+        assert rule_id in stats["findings"], rule_id
+    for reason in ("rule_cap", "too_deep"):
+        assert reason in truncated, reason
+    assert "deadline" not in truncated
+
+
+_RUST_UNIT = b"""// Safe-shaped code that names every rule's trigger words: no unsafe block,
+// no 0.0.0.0, [::], "::", UNSPECIFIED, 0, 0, 0, 0 or 0,0,0,0 listen address,
+// no origin open to any with REDENTIALS (no permissive or send_wildcard), no md5,
+// Md5, sha1 or Sha1 digest, no Des, Tdes, Rc2, Rc4, Blowfish, Cast5, Idea or ecb::
+// cipher, no insecure_disable or dangerous_insecure.
+pub async fn handle(cmd: &str, id: i64, conn: &Connection, pool: &PgPool, v: String) -> R {
+    let o = Command::new("ls").arg("-l").arg(cmd).output()?;
+    let s = Command::new("sh").arg("-c").arg("uptime").status()?;
+    let c = reqwest::Client::builder().danger_accept_invalid_certs(false).build()?;
+    b.set_verify(SslVerifyMode::PEER);
+    let d = Sha256::digest(cmd.as_bytes());
+    let h = hash(MessageDigest::sha256(), cmd.as_bytes())?;
+    conn.execute("DELETE FROM t WHERE id = ?1", [id])?;
+    let r = sqlx::query("SELECT * FROM t WHERE id = $1").bind(id).fetch_all(pool).await?;
+    let q = conn.query(&format!("SELECT count(*) FROM {}", TABLE), &[])?;
+    let l = TcpListener::bind("127.0.0.1:8080").await?;
+    let a = SocketAddr::from(([127, 0, 0, 1], 3000));
+    let cors = CorsLayer::new().allow_origin(origin.parse::<HeaderValue>()?).allow_methods(Any);
+    let cors = cors.allow_credentials(true);
+    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("https://a.example"));
+    let k = Cookie::build(("sid", v)).secure(true).http_only(true).build();
+    let m = SessionManagerLayer::new(store).with_secure(true);
+    b.set_min_proto_version(Some(SslVersion::TLS1_2))?;
+    let t = TlsConnector::builder().min_protocol_version(Some(Protocol::Tlsv12)).build()?;
+    let e = encrypt(Cipher::aes_256_gcm(), key, Some(iv), data)?;
+    let x = cbc::Encryptor::<Aes256>::new(&key.into(), &iv.into());
+    let claims = decode::<Claims>(&token, &key, &Validation::new(Algorithm::HS256))?;
+    Ok((o, s, c, d, h, r, q, l, a, cors, k, m, t, e, x, claims))
+}
+"""
+
+
+def _rust_heavy_repository() -> bytes:
+    # 1000 Rust files of about 49 KB, each naming every rule's trigger words (so no rule is
+    # skipped by its word filter) in safe-shaped code, plus one unsafe block.
+    body = _RUST_UNIT * (49_000 // len(_RUST_UNIT)) + b"pub fn z() { unsafe { x() } }\n"
+    files = {f"repo/src/m{i:03d}.rs": body for i in range(1000)}
+    assert 45 * MB < sum(len(d) for d in files.values()) <= 50 * MB
+    return _zip(files)
+
+
+def test_rust_heavy_unit_is_safe_shaped() -> None:
+    from tervon.engines.codebase.lang_rust import RULES as RUST_RULES
+    from tervon.engines.codebase.lang_rust import scan as scan_rust
+    from tervon.engines.codebase.parsers import parse
+
+    tree = parse("rust", _RUST_UNIT)
+    assert not tree.root_node.has_error
+    assert scan_rust(tree, _RUST_UNIT, Budget(60)) == []
+    assert all(w.encode() in _RUST_UNIT for rule in RUST_RULES for w in rule.words)
+
+
+@linux_only
+def test_rust_heavy_repository_in_strict_child() -> None:
+    data = _rust_heavy_repository()
+    t0 = time.perf_counter()
+    result = run_isolated(
+        "t_codebase_measured", _item(data), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    seconds = time.perf_counter() - t0
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, Rust-heavy repository: "
+        f"{seconds:.2f} s wall, engine {stats['seconds']:.2f} s, "
+        f"peak RSS {stats['rss_peak'] / MB:.1f} MB, truncated: {truncated}"
+    )
+    assert seconds < 30 and stats["rss_peak"] < 512 * MB
+    assert "rust.unsafe_block" in stats["findings"]  # the one unsafe block of the files read
+    # 1000 hits, 300 listed: finding_cap 700. On a slow or loaded machine the deadline may cut
+    # files (counted), so fewer hits and a smaller cap (or none).
+    if "deadline" not in truncated:
+        assert truncated == "Skipped: finding_cap 700"
+    else:
+        assert re.fullmatch(r"Skipped: deadline \d+(, finding_cap \d+)?", truncated)
+
+
+@linux_only
+def test_rust_match_heavy_files_in_strict_child() -> None:
+    # Files of about 1 MB that make many query matches, long argument and token lists, nested
+    # walks, matches deep in nested blocks or deep trees for the Rust rules, each holding the
+    # trigger word. (A 1 MB method chain is left out: the method-call query grows with the
+    # square of a chain's length in every language and reaches the deadline, counted.)
+    n = 990_000
+    inner = b'"a", ' * (n // 12) + b'"a"'
+    for _ in range(200):
+        inner = b'"{}", (' + inner + b")"
+    calls = b"x.secure(false); y.bind(z); w.allow_origin(o); " * (n // 60)
+    repo = {
+        "unsafe.rs": b"fn f() {\n" + b"unsafe { g() }\n" * (n // 15) + b"}\n",
+        "args.rs": b'fn f() { Command::new("sh").args(["-c", ' + b'"a", ' * (n // 5) + b"c]); }\n",
+        "format.rs": b"fn f() { conn.execute(&format!(" + inner + b"), []); }\n",
+        "cookies.rs": b"fn f() {\n" + b"cookie.set_secure(false);\n" * (n // 26) + b"}\n",
+        "blocks.rs": b"fn f() {" + b"{" * 20_000 + calls + b"}" * 20_000 + b"}\n",
+        "deep.rs": b"fn f() { let x = "
+        + b"(" * 70_000
+        + b"unsafe { g() }"
+        + b")" * 70_000
+        + b"; }\n",
+    }
+    assert all(len(d) <= MB for d in repo.values())
+    result = run_isolated(
+        "t_codebase_measured", _item(_zip(repo)), 30, 512 * MB, "strict", extra_modules=HELPERS
+    )
+    stats = json.loads(result.findings[0].evidence)
+    truncated = stats["findings"].get("code.truncated", "")
+    print(
+        f"\n[measured] {sys.platform} strict 512 MB, Rust match-heavy files: "
+        f"engine {stats['seconds']:.2f} s, peak RSS {stats['rss_peak'] / MB:.1f} MB, {truncated}"
+    )
+    assert stats["rss_peak"] < 512 * MB and stats["seconds"] < 18
+    for rule_id in ("rust.unsafe_block", "rust.cookie_insecure"):
         assert rule_id in stats["findings"], rule_id
     for reason in ("rule_cap", "too_deep"):
         assert reason in truncated, reason

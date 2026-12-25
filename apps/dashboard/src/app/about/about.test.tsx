@@ -42,6 +42,9 @@ describe("About page", () => {
     // Ruby (Phase 4a): its rules and the templates it does not parse.
     expect(codebase).toContain("14 on Ruby files (for example eval, shell commands and backticks with text put into them");
     expect(codebase).toContain("ERB templates are not parsed");
+    // Rust (Phase 4a): its rules, unsafe blocks as information and macros not expanded.
+    expect(codebase).toContain("12 on Rust files (for example shell commands with text put into them, SQL built with format!");
+    expect(codebase).toContain("unsafe blocks are listed as information only, and code inside macros is not checked");
     expect(codebase).toContain("servers set to listen on every interface (listed as information only)");
     expect(codebase).toContain("cookies with Secure or HttpOnly turned off and JSON Web Tokens accepted without a signature");
     expect(codebase).toContain("ftp:// and telnet:// addresses in test, spec, fixture, example or docs folders and Ruby test files are listed as information only");

@@ -325,6 +325,9 @@ DETECTED = [
     (_rb("HTTParty.get(url, verify: false)"), 3),
     (_rb("HTTParty.post('https://a.example/x', { verify: false })"), 3),
     (_rb("res = client.get(endpoint_url, verify: false)"), 3),  # a URL-like first argument
+    (_rb("res = client.get(endpointUrl, verify: false)"), 3),
+    (_rb("res = client.get(@uri, verify: false)"), 3),
+    (_rb("res = client.get(base_url(), verify: false)"), 3),
     (_rb("c = Faraday.new(url, ssl_options: { verify: false })"), 3),
     (_rb("Net::HTTP.start(h, p, use_ssl: true, verify_mode: 0)"), 3),
     (_rb("RestClient::Request.execute(url: u, verify_ssl: false)"), 3),
@@ -381,6 +384,10 @@ NOT_FIRING = [
     _rb("opts = { verify: false, name: x }"),
     _rb("Foo.new(verify: false)"),
     _rb("form.check(input, verify: false)"),
+    _rb("check(security, verify: false)"),  # url or uri only as a whole part of the name
+    _rb("Foo.new(during, verify: false)"),
+    _rb("foo(curl, verify: false)"),
+    _rb("foo(curlyBraces, verify: false)"),
     _rb("signer.verify = false"),
     _rb("verify_ssl = false"),  # a local variable
     _rb("h = Digest::SHA256.hexdigest(x) + OpenSSL::Digest.new('SHA384').to_s"),

@@ -18,9 +18,9 @@ from tervon.engines.codebase.rules import RULES
 from tervon.intake.types import InputType
 from tervon.verdict import verdict
 
-LANGUAGES = ("python", "javascript", "typescript", "java", "c", "cpp", "go", "php", "ruby")
+LANGUAGES = ("python", "javascript", "typescript", "java", "c", "cpp", "go", "php", "ruby", "rust")
 EXT = {"python": "py", "javascript": "js", "typescript": "ts", "java": "java", "c": "c"}
-EXT |= {"cpp": "cpp", "go": "go", "php": "php", "ruby": "rb"}
+EXT |= {"cpp": "cpp", "go": "go", "php": "php", "ruby": "rb", "rust": "rs"}
 
 
 def _tree(language: str, data: bytes) -> tree_sitter.Tree:
@@ -41,6 +41,7 @@ def _wrap(language: str, value: str) -> str:
         "go": f"package main\nvar url = {value}\n",
         "php": f"<?php\n$url = {value};\n",
         "ruby": f"x = 1\nurl = {value}\n",
+        "rust": f"fn f() {{}}\nconst URL: &str = {value};\n",
     }[language]
 
 
@@ -50,14 +51,16 @@ def _hits(language: str, source: str, budget: Budget | None = None) -> list[tupl
     return [(h.rule_id, h.line) for h in found]
 
 
-def test_string_nodes_cover_the_nine_languages() -> None:
+def test_string_nodes_cover_the_ten_languages() -> None:
     assert set(STRING_NODES) == set(LANGUAGES)
     assert _hits("php", "<?php echo 'ftp://files.acme-corp.io';") == [("net.cleartext_url", 1)]
     # HTML around the PHP blocks is page text, not a string literal.
     assert _hits("php", "<a href='ftp://files.acme-corp.io'>x</a><?php echo 1; ?>\n") == []
 
 
-@pytest.mark.parametrize("language", ["python", "javascript", "java", "c", "go", "php", "ruby"])
+@pytest.mark.parametrize(
+    "language", ["python", "javascript", "java", "c", "go", "php", "ruby", "rust"]
+)
 @pytest.mark.parametrize(
     "value", ['"ftp://files.acme-corp.io/pub/data.csv"', '"telnet://router.acme-corp.io:23"']
 )
@@ -165,6 +168,7 @@ COMMENT = {
     "go": "package main\n// ftp://files.acme-corp.io http://acme-corp.io 10.1.2.3\n",
     "php": "<?php\n// ftp://files.acme-corp.io\n/* http://acme-corp.io */\n# 10.1.2.3\n",
     "ruby": "# ftp://files.acme-corp.io\n=begin\nhttp://acme-corp.io 10.1.2.3\n=end\nx = 1\n",
+    "rust": "// ftp://files.acme-corp.io\n/* http://acme-corp.io 10.1.2.3 */\nfn f() {}\n",
 }
 
 
@@ -193,6 +197,14 @@ def test_other_string_forms_are_read() -> None:
     ]
     assert _hits("go", "package main\nvar a = `ftp://files.acme-corp.io`\n") == [
         ("net.cleartext_url", 2)
+    ]
+    rust = 'fn f() {\nlet a = r##"ftp://files.acme-corp.io"##;\nlet b = r#"10.0.0.1"#;\n'
+    rust += 'let c = b"telnet://acme-corp.io";\nprintln!("ftp://files.acme-corp.io");\n}\n'
+    assert _hits("rust", rust) == [
+        ("net.cleartext_url", 2),
+        ("net.private_ip", 3),
+        ("net.cleartext_url", 4),
+        ("net.cleartext_url", 5),  # a string in a macro's arguments
     ]
 
 
