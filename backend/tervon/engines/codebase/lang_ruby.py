@@ -10,23 +10,28 @@ string, backticks, `%x` or a heredoc with an interpolation (`#{...}`) holding su
 `+`, `%` or `<<` joining one. A heredoc is read as the first heredoc body after its line.
 NOT detected: a command, query or code held in a variable or built on an earlier line
 (`system(cmd)`, `where(sql)`), `send`/`public_send` and `method(...)` calls, `Kernel.open("|cmd")`,
-`YAML.load_file` (Rails config files use it with fixed paths), random numbers used as secrets
-(`rand`, `Random.new`; no rule yet), HMAC with MD5 or SHA-1, `Digest::MD5` or `OpenSSL::Cipher`
-named without their module, Rails settings outside the code (`config/*.yml`), cookie flags left
-out, a VERIFY_NONE chosen in a condition (`a ? VERIFY_PEER : VERIFY_NONE`), rack-cors origins
-given as a block, and ERB templates (`.erb` files are not parsed).
+`YAML.load` and `YAML.load_file` (safe by default since Psych 4, Ruby 3.1; unsafe on older
+Ruby), a heredoc with a method called on it (`find_by_sql(<<~SQL.squish)`), `eval` on another
+receiver (`redis.eval(script)` is read as another library's method), random numbers used as
+secrets (`rand`, `Random.new`; no rule yet), HMAC with MD5 or SHA-1, `Digest::MD5` or
+`OpenSSL::Cipher` named without their module, Rails settings outside the code
+(`config/*.yml`), cookie flags left out, a VERIFY_NONE chosen in a condition
+(`a ? VERIFY_PEER : VERIFY_NONE`), rack-cors origins given as a block, and ERB templates
+(`.erb` files are not parsed).
 Known false positives: any interpolation of a variable or call counts, also a value already
 checked or quoted (`where("id = #{id.to_i}")`, `order("#{column} ASC")` with an allow-listed
 column, `execute "... #{table_name}"` in migrations, `class_eval <<~RUBY` that defines methods
 from names); every `where`, `order`, `execute`, `query` and the other query methods on any
-receiver count; `verify: false` in any hash counts (the Faraday and HTTParty option); a
-`host:` or `Host:` pair set to "0.0.0.0" counts as a listen address also in a client's options;
-a credentials: true setting or an Access-Control-Allow-Credentials: true header anywhere in the
-file (also in a comment) makes an any-origin setting the HIGH rule. The rules share one query
-(patterns for calls by method name, query methods whose first argument may be built from
-parts, calls by receiver constant, backticks, hash pairs and assignments); each rule takes its
-own names. Past a file's patterns.FILE_STEPS tree nodes looked at by these checks, the rest of its
-checks are not made and are counted as rule_cap.
+receiver count; `verify: false` counts in an `ssl:` or `ssl_options:` hash and among the
+options of a call that looks like an HTTP client's (a client library receiver such as HTTParty,
+or a first argument that is an http(s) URL or named like a URL), also where that call is not
+one; a `host:` or `Host:` pair set to "0.0.0.0" counts as a listen address also in a
+client's options; a credentials: true setting or an Access-Control-Allow-Credentials: true
+header anywhere in the file (also in a comment) makes an any-origin setting the HIGH rule.
+The rules share one query (patterns for calls by method name, query methods whose first
+argument may be built from parts, calls by receiver constant, backticks, hash pairs and
+assignments); each rule takes its own names. Past a file's patterns.FILE_STEPS tree nodes
+looked at by these checks, the rest of its checks are not made and are counted as rule_cap.
 """
 
 import re
@@ -194,8 +199,17 @@ def _first(hit: Node) -> Node | None:
     return None
 
 
+_EVAL_RECEIVERS = frozenset({b"", b"Kernel", b"binding", b"Binding", b"TOPLEVEL_BINDING"})
+
+
 def _eval(f: _File, hit: Node, source: bytes) -> bool:
-    return hit.type == "call" and _not_written_out(f, _first(hit))
+    """eval (no receiver, Kernel or a binding: `redis.eval` is a Redis script) or
+    instance_eval, class_eval or module_eval on any receiver, of code not written out."""
+    if hit.type != "call":
+        return False
+    if _method(hit, source) == b"eval" and _receiver(hit, source) not in _EVAL_RECEIVERS:
+        return False
+    return _not_written_out(f, _first(hit))
 
 
 _SHELL_METHODS = {  # receiver: its methods that run a command
@@ -246,16 +260,11 @@ def _pairs(f: _File, hit: Node) -> list[Node]:
 
 
 def _yaml(f: _File, hit: Node, source: bytes) -> bool:
-    """YAML.load (or Psych.load) without permitted_classes, or unsafe_load, of data not
-    written out."""
-    name = _method(hit, source)
-    if name not in (b"load", b"unsafe_load", b"unsafe_load_file"):
+    """YAML (or Psych) unsafe_load or unsafe_load_file of data not written out (plain load is
+    safe by default since Psych 4, Ruby 3.1)."""
+    if _method(hit, source) not in (b"unsafe_load", b"unsafe_load_file"):
         return False
-    if not _not_written_out(f, _first(hit)):
-        return False
-    if name != b"load":
-        return True
-    return not any(_key(p, source) == b"permitted_classes" for p in _pairs(f, hit))
+    return _not_written_out(f, _first(hit))
 
 
 def _sql(f: _File, hit: Node, source: bytes) -> bool:
@@ -286,18 +295,70 @@ def _false(node: Node | None, source: bytes) -> bool:
     )
 
 
+_HTTP_CLIENTS = frozenset(
+    {b"HTTParty", b"Faraday", b"Excon", b"RestClient", b"Typhoeus", b"HTTPX", b"HTTP"}
+)
+
+
+def _http_call(call: Node | None, source: bytes) -> bool:
+    """A call that looks like an HTTP client's: its receiver names a client library, or its
+    first argument is an http(s) URL string or a variable or method named like a URL."""
+    if call is None or call.type != "call":
+        return False
+    if _HTTP_CLIENTS.intersection(_receiver(call, source).split(b"::")):
+        return True
+    first = _first(call)
+    url = _plain(first, source)
+    if url is not None:
+        return url.startswith((b"http://", b"https://"))
+    if first is not None and first.type == "call":
+        first = first.child_by_field_name("method")
+    if first is None or first.type not in ("identifier", "instance_variable"):
+        return False
+    name = _head(first, source, 64).lower()
+    return b"url" in name or b"uri" in name
+
+
+def _verify_pair(pair: Node, source: bytes) -> bool:
+    """`verify: false` counts inside an `ssl:` or `ssl_options:` hash (Faraday) or among an
+    HTTP client call's arguments (HTTParty); in any other hash or call it is not TLS."""
+    parent = pair.parent
+    if parent is not None and parent.type == "hash":
+        holder = parent.parent
+        if holder is not None and holder.type == "pair":
+            return _key(holder, source) in (b"ssl", b"ssl_options")
+        parent = holder
+    return (
+        parent is not None and parent.type == "argument_list" and _http_call(parent.parent, source)
+    )
+
+
 def _verify_off(f: _File, hit: Node, source: bytes) -> bool:
-    """OpenSSL::SSL::VERIFY_NONE given to verify_mode or verify_ssl (pair or assignment) or
-    assigned over VERIFY_PEER, or a verify pair or setting set to false or 0."""
+    """OpenSSL::SSL::VERIFY_NONE given to a verify setting (pair or assignment) or assigned
+    over VERIFY_PEER; verify_ssl, ssl_verify_peer, ssl_verifypeer or ssl_verifyhost set to
+    false or 0, verify_mode set to 0; `verify: false` in TLS options (_verify_pair) and
+    `x.ssl.verify = false`."""
     field = {"pair": "value", "assignment": "right"}.get(hit.type)
     if field is None:
         return False
     value = hit.child_by_field_name(field)
     if _verify_none(value, source):
         return True
-    return _false(value, source) and (
-        hit.type == "assignment" or _key(hit, source) != b"verify_mode"
-    )
+    if not _false(value, source):
+        return False
+    if hit.type == "pair":
+        key = _key(hit, source)
+        if key == b"verify_mode":
+            return value is not None and value.type == "integer"
+        return key != b"verify" or _verify_pair(hit, source)
+    left = hit.child_by_field_name("left")
+    if left is not None and left.type == "call" and _method(left, source) == b"verify":
+        receiver = _receiver(left, source)
+        return receiver == b"ssl" or receiver.endswith(b".ssl")
+    if left is not None and left.type == "element_reference":
+        index = left.named_child(1)
+        return (_plain(index, source) or _head(index, source).removeprefix(b":")) != b"verify"
+    return True
 
 
 _WEAK_DIGESTS = {b"Digest::MD5", b"Digest::SHA1", b"OpenSSL::Digest::MD5", b"OpenSSL::Digest::SHA1"}
@@ -577,7 +638,7 @@ RULES = (
     _shared("rb.yaml_unsafe_load", ("YAML", "Psych")),
     _shared("rb.sql_interpolation", _SQL_WORDS),
     _shared("rb.tls_verify_off", ("verify", "VERIFY_")),
-    _shared("rb.weak_hash", ("MD5", "SHA1", "md5", "sha1")),
+    _shared("rb.weak_hash", ("MD5", "SHA1", "md5", "sha1", "Md5", "Sha1")),
     _shared(_CORS_HIGH, ("redentials", "REDENTIALS")),
     _shared(_CORS_LOW, ("origins", "ccess-", "CCESS-")),
     _shared("rb.cookie_insecure", ("secure", "httponly")),

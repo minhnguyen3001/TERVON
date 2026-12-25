@@ -142,6 +142,25 @@ def test_test_paths_lower_the_rule() -> None:
     assert _ids(scan_secrets("src/contest.py", f'k = "{AWS}"')) == ["secret.aws_access_key"]
 
 
+def test_ruby_test_paths_lower_the_rule() -> None:
+    from tervon.engines.codebase.secrets import in_test_path
+
+    for path in (
+        "spec/models/user_spec.rb",
+        "a/specs/x.rb",
+        "lib/user_spec.rb",
+        "lib/user_test.rb",
+        "lib/test_user.rb",
+        "lib/User_Spec.rb",
+    ):
+        assert in_test_path(path), path
+    for path in ("lib/inspect.rb", "lib/spec.rb", "lib/user_spec.py", "lib/latest_user.rb"):
+        assert not in_test_path(path), path
+    assert _ids(scan_secrets("lib/a_spec.rb", f'k = "{AWS}"')) == [
+        "secret.aws_access_key.test_path"
+    ]
+
+
 def test_crlf_line_numbers() -> None:
     text = f'a = 1\r\nb = 2\r\nkey = "{AWS}"\r\n\r\npassword = "{GENERIC}"\r\n'
     hits = scan_secrets("x.ini", text)

@@ -29,7 +29,7 @@ from tervon.engines.codebase.budget import Budget, SkipReason
 MAX_LINE = 10_000
 MAX_HITS = 50  # kept hits per pattern per file
 MAX_EXAMINED = 1000  # matches examined per pattern per file, kept or rejected
-_TEST_DIRS = {"test", "tests", "fixtures", "examples", "docs"}
+_TEST_DIRS = {"test", "tests", "spec", "specs", "fixtures", "examples", "docs"}
 TEST_SUFFIX = ".test_path"  # rules.py holds the lowered twin of every rule given it
 
 
@@ -98,8 +98,8 @@ def _placeholder(value: str, line: str) -> bool:
 
 
 def scan_secrets(path: str, text: str, budget: Budget | None = None) -> list[RawHit]:
-    """Hits in `text` (the file at in-zip `path`), in line order. Under a test, fixture, example
-    or docs folder each rule id gets the `.test_path` suffix (its lowered twin)."""
+    """Hits in `text` (the file at in-zip `path`), in line order. In a test path (in_test_path)
+    each rule id gets the `.test_path` suffix (its lowered twin)."""
     lines = text.split("\n")
     long = [i for i, line in enumerate(lines) if len(line) > MAX_LINE]
     if long:
@@ -134,5 +134,11 @@ def scan_secrets(path: str, text: str, budget: Budget | None = None) -> list[Raw
 
 
 def in_test_path(path: str) -> bool:
-    """Whether the file is under a test, fixture, example or docs folder."""
-    return bool(_TEST_DIRS.intersection(path.replace("\\", "/").lower().split("/")[:-1]))
+    """Whether the file is under a test, spec, fixture, example or docs folder, or is a Ruby
+    test file (`*_spec.rb`, `*_test.rb`, `test_*.rb`)."""
+    parts = path.replace("\\", "/").lower().split("/")
+    name = parts[-1]
+    ruby_test = name.endswith(("_spec.rb", "_test.rb")) or (
+        name.startswith("test_") and name.endswith(".rb")
+    )
+    return ruby_test or bool(_TEST_DIRS.intersection(parts[:-1]))

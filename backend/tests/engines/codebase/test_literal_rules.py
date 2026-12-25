@@ -318,7 +318,7 @@ def test_cleartext_url_in_test_folders_is_info_and_does_not_make_review() -> Non
         "no_rule_matched"
     )
     twin = RULES["net.cleartext_url.test_path"]
-    assert twin.cwe == RULES["net.cleartext_url"].cwe and "test, fixture" in twin.plain
+    assert twin.cwe == RULES["net.cleartext_url"].cwe and "test, spec, fixture" in twin.plain
     item = AnalysisInput(InputType.REPOSITORY, "r.zip", _zip({"src/m.py": data}), ())
     found = {f.rule_id for f in CodebaseEngine().analyze(item).findings}
     assert "net.cleartext_url" in found  # outside test folders it stays LOW

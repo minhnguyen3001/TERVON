@@ -2,6 +2,6 @@
 
 class Handler
   def import(params)
-    YAML.load(params[:file].read)
+    YAML.unsafe_load(params[:file].read)
   end
 end

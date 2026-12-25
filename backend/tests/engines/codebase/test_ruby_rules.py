@@ -67,11 +67,15 @@ CASES = [
         _rb("obj = Marshal.restore(Base64.decode64(s))"),
         _rb("copy = Marshal.load(Marshal.dump(obj))"),  # a deep copy
     ),
-    ("rb.yaml_unsafe_load", _rb("cfg = YAML.load(params[:y])"), _rb("cfg = YAML.safe_load(y)")),
     (
         "rb.yaml_unsafe_load",
-        _rb("cfg = Psych.load(body)"),
-        _rb("cfg = Psych.load(body, permitted_classes: [Date])"),
+        _rb("cfg = YAML.unsafe_load(params[:y])"),
+        _rb("cfg = YAML.safe_load(params[:y])"),
+    ),
+    (
+        "rb.yaml_unsafe_load",
+        _rb("cfg = Psych.unsafe_load(body)"),
+        _rb("cfg = Psych.load(body)"),  # safe by default since Psych 4 (Ruby 3.1)
     ),
     (
         "rb.yaml_unsafe_load",
@@ -304,6 +308,10 @@ DETECTED = [
     (_rb("out = `#{cmd}`"), 3),
     (_rb('Open3.popen3("convert #{src} out.png") { |i, o, e, t| t.value }'), 3),
     (_rb("eval(File.read(path))"), 3),
+    (_rb("Kernel.eval(x)"), 3),
+    (_rb("binding.eval(x)"), 3),
+    (_rb("TOPLEVEL_BINDING.eval(x)"), 3),
+    (_rb("obj.instance_eval(src)"), 3),  # any receiver
     (_rb("::Marshal.load(data)"), 3),
     (_rb("Marshal.load(File.binread('cache.bin'))"), 3),  # any call counts (known false positive)
     (_rb("User.find_by_sql(<<~SQL)\n  SELECT * FROM users WHERE id = #{id}\nSQL"), 3),
@@ -313,7 +321,15 @@ DETECTED = [
     (_rb('client.query("SELECT * FROM t WHERE a = #{@a}")'), 3),
     (_rb("RestClient::Request.execute(url: u, verify_ssl: OpenSSL::SSL::VERIFY_NONE)"), 3),
     (_rb("OpenSSL::SSL::VERIFY_PEER = OpenSSL::SSL::VERIFY_NONE"), 3),
-    (_rb("conn.ssl.verify = false"), 3),
+    (_rb("conn.ssl.verify = false"), 3),  # Faraday's ssl options
+    (_rb("HTTParty.get(url, verify: false)"), 3),
+    (_rb("HTTParty.post('https://a.example/x', { verify: false })"), 3),
+    (_rb("res = client.get(endpoint_url, verify: false)"), 3),  # a URL-like first argument
+    (_rb("c = Faraday.new(url, ssl_options: { verify: false })"), 3),
+    (_rb("Net::HTTP.start(h, p, use_ssl: true, verify_mode: 0)"), 3),
+    (_rb("RestClient::Request.execute(url: u, verify_ssl: false)"), 3),
+    (_rb("d = OpenSSL::Digest.new('Md5')"), 3),
+    (_rb("d = OpenSSL::Digest.digest('Sha1', x)"), 3),
     (_rb("h = ::Digest::SHA1.digest(x)"), 3),
     (_rb("response.headers['access-control-allow-origin'] = '*'"), 3),
     (_rb("origins 'https://a.example', '*'"), 3),
@@ -352,12 +368,20 @@ NOT_FIRING = [
     _rb("load 'tasks/setup.rb'"),
     _rb("Config.load(params[:c])"),  # another receiver
     _rb("YAML.load('a: 1')"),
+    _rb("cfg = YAML.load(params[:y])"),  # safe by default since Psych 4
+    _rb("cfg = Psych.load(body)"),
+    _rb("redis.eval(script, keys: [k])"),
+    _rb("calc.eval(expr)"),
     _rb("YAML.load_file(Rails.root.join('config', 'app.yml'))"),
     _rb("instance_eval(&block)"),
     _rb("eval('2 + 2', binding)"),
     _rb("if mode == OpenSSL::SSL::VERIFY_NONE then warn('x') end"),
     _rb("validates :name, verify_mode: false"),
     _rb("opts = { verify: true, debug: false }"),
+    _rb("opts = { verify: false, name: x }"),
+    _rb("Foo.new(verify: false)"),
+    _rb("form.check(input, verify: false)"),
+    _rb("signer.verify = false"),
     _rb("verify_ssl = false"),  # a local variable
     _rb("h = Digest::SHA256.hexdigest(x) + OpenSSL::Digest.new('SHA384').to_s"),
     _rb("origins ENV['CORS_ORIGINS']"),
@@ -398,6 +422,7 @@ NOT_DETECTED = [
     _rb("origins { |source, env| true }"),
     _rb("cookies[:sid] = token"),  # flags left out
     _rb("q = <<~'SQL'\n  SELECT #{x}\nSQL\nUser.find_by_sql(q)"),
+    _rb("User.find_by_sql(<<~SQL.squish)\n  SELECT * FROM t WHERE a = #{x}\nSQL"),
 ]
 
 
@@ -471,14 +496,12 @@ def test_many_arguments_and_pairs_are_read_once_and_capped() -> None:
     pairs = "a: 1, " * 5_000
     many = "a, " * 100_000
     source = _rb(
-        f"JWT.decode(t, k, true, {{ {pairs}algorithm: 'none' }})\n"
-        f'system("ls #{{d}}", {many}a)\n'
-        f"YAML.load(y, {pairs}permitted_classes: [Date])"
+        f"JWT.decode(t, k, true, {{ {pairs}algorithm: 'none' }})\nsystem(\"ls #{{d}}\", {many}a)"
     )
     hits, budget, seconds = _bounded(source)
-    # The algorithm and the option are past the pairs read (counted); system reads 3 arguments.
-    assert hits == [("rb.yaml_unsafe_load", 5)] and seconds < 5
-    assert budget.skipped == {"rule_cap": 2}
+    # The algorithm is past the pairs read (counted); system reads 3 arguments.
+    assert hits == [] and seconds < 5
+    assert budget.skipped == {"rule_cap": 1}
 
 
 def test_cookie_flag_deep_in_nested_code_is_found_within_the_allowance() -> None:

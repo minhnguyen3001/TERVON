@@ -135,8 +135,8 @@ def test_repository_did_not_check_lists_code_items_not_phishing() -> None:
         "set outside the code (only values written out in the call, object or annotation are "
         "read)",
         "Random numbers used as secrets in C, C++ and Ruby, SQL built from strings in C and "
-        "C++, deserialising of untrusted data in JavaScript, TypeScript, Go, C and C++, and "
-        "JSON Web Token checks in PHP (no rule for these yet)",
+        "C++, deserialising of untrusted data in JavaScript, TypeScript, Go, C and C++ and with "
+        "YAML.load on Ruby before 3.1, and JSON Web Token checks in PHP (no rule for these yet)",
     )
     assert not any("Phishing" in line or "Threat-feed" in line for line in lines)
     skipped = did_not_check("repository", skipped=True)

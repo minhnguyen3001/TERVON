@@ -120,11 +120,14 @@ _SECRETS = {
     ),
 }
 _ONE_LOWER = dict(zip(list(Severity)[1:], list(Severity)[:-1], strict=True))
-_IN_TEST_PATH = " It is in a test, fixture, example or docs folder, so it may be a placeholder."
+_IN_TEST_PATH = (
+    " It is in a test, spec, fixture, example or docs folder or a Ruby test file, so it may be"
+    " a placeholder."
+)
 
 RULES |= _SECRETS
-# The lowered twin the engine picks for a file under a test, fixture, example or docs folder
-# (secrets.py adds the suffix); pinned like any other rule.
+# The lowered twin the engine picks for a file under a test, spec, fixture, example or docs
+# folder or a Ruby test file (secrets.py in_test_path adds the suffix); pinned like any other rule.
 RULES |= {
     f"{rule_id}.test_path": rule._replace(
         severity=_ONE_LOWER[rule.severity], plain=rule.plain + _IN_TEST_PATH
@@ -626,8 +629,8 @@ RULES |= {
         "java.util.Random is created, or Math.random or ThreadLocalRandom.current is called "
         "(TERVON does not check what the numbers are used for). These are predictable and must "
         "not make tokens, passwords, keys or session ids; for other uses this can be fine. In a "
-        "file with any folder in its path named test, tests, fixtures, examples or docs (also "
-        "inside src/main), it is listed as INFO.",
+        "file with any folder in its path named test, tests, spec, specs, fixtures, examples or "
+        "docs (also inside src/main), it is listed as INFO.",
         "Use java.security.SecureRandom wherever the number must be hard to guess.",
         "TERVON found a predictable random number generator; it matters if it makes tokens, "
         "passwords or keys.",
@@ -708,8 +711,8 @@ RULES |= {
 RULES["java.insecure_random.test_path"] = RULES["java.insecure_random"]._replace(
     severity=Severity.INFO,
     plain=RULES["java.insecure_random"].plain
-    + " It is in a test, fixture, example or docs folder, where predictable numbers are "
-    "usually test data.",
+    + " It is in a test, spec, fixture, example or docs folder or a Ruby test file, where "
+    "predictable numbers are usually test data.",
 )
 
 
@@ -1206,8 +1209,8 @@ RULES |= {
 RULES["php.insecure_random.test_path"] = RULES["php.insecure_random"]._replace(
     severity=Severity.INFO,
     plain=RULES["php.insecure_random"].plain
-    + " It is in a test, fixture, example or docs folder, where predictable numbers are "
-    "usually test data.",
+    + " It is in a test, spec, fixture, example or docs folder or a Ruby test file, where "
+    "predictable numbers are usually test data.",
 )
 
 
@@ -1232,10 +1235,10 @@ RULES |= {
     "rb.eval": _rb(
         Severity.HIGH,
         "CWE-95",
-        "eval, instance_eval, class_eval or module_eval is given Ruby code that is not written "
-        "out (it holds a variable or method call, or an interpolation of one; a block is not "
-        "reported). If any part comes from outside, an attacker can run their own code on the "
-        "server.",
+        "eval (with no receiver, on Kernel or on a binding), instance_eval, class_eval or "
+        "module_eval is given Ruby code that is not written out (it holds a variable or method "
+        "call, or an interpolation of one; a block is not reported). If any part comes from "
+        "outside, an attacker can run their own code on the server.",
         "Do not build code to run: use a lookup table, case or public_send with a fixed list of "
         "allowed method names, or define_method with a block.",
         "TERVON found Ruby code run with eval from text that can change.",
@@ -1268,11 +1271,10 @@ RULES |= {
     "rb.yaml_unsafe_load": _rb(
         Severity.HIGH,
         "CWE-502",
-        "YAML.load or Psych.load is given data that is not written out without "
-        "permitted_classes:, or YAML.unsafe_load or unsafe_load_file is. Before Psych 4 (Ruby "
-        "3.1) YAML.load could create objects of any class, and unsafe_load always can; loading "
-        "crafted YAML that way can run an attacker's code. On Psych 4 and later YAML.load reads "
-        "only basic types unless told otherwise, so check which version the project uses.",
+        "YAML.unsafe_load or unsafe_load_file (or the Psych ones) is given data that is not "
+        "written out. unsafe_load can create objects of any class, and loading crafted YAML that "
+        "way can run an attacker's code. (Plain YAML.load is not reported: since Psych 4, Ruby "
+        "3.1, it reads only basic types unless told otherwise.)",
         "Use YAML.safe_load (with permitted_classes: for the few classes you need) for data from "
         "outside, and never unsafe_load it.",
         "TERVON found code that reads YAML in a way that can create any Ruby object.",
@@ -1297,11 +1299,13 @@ RULES |= {
         Severity.HIGH,
         "CWE-295",
         "Certificate checks are turned off: OpenSSL::SSL::VERIFY_NONE is given to verify_mode "
-        "or verify_ssl (as a hash pair or a setting) or assigned over VERIFY_PEER, or a verify, "
-        "verify_ssl, ssl_verify_peer, ssl_verifypeer or ssl_verifyhost option or setting is set "
-        "to false or 0 (the Faraday, HTTParty, rest-client, Excon and Typhoeus options; any "
-        "hash with such a key counts). Anyone on the network path can then read or change the "
-        "traffic.",
+        "or verify_ssl (as a hash pair or a setting) or assigned over VERIFY_PEER, a verify_ssl, "
+        "ssl_verify_peer, ssl_verifypeer or ssl_verifyhost option or setting is set to false or "
+        "0, verify_mode is set to 0, or verify: false is given in an ssl: or ssl_options: hash "
+        "(Faraday), to conn.ssl.verify, or among the options of a call that looks like an HTTP "
+        "client's (HTTParty, Excon, rest-client, Typhoeus, HTTPX, http.rb, or a first argument "
+        "that is an http(s) URL or named like a URL). Anyone on the network path can then read "
+        "or change the traffic.",
         "Leave verification on (OpenSSL::SSL::VERIFY_PEER, the library's default). For a "
         "private certificate authority, give its certificate with ca_file or cert_store.",
         "TERVON found a connection that does not check the server's certificate.",
@@ -1449,8 +1453,8 @@ RULES |= {
 RULES["net.cleartext_url.test_path"] = RULES["net.cleartext_url"]._replace(
     severity=Severity.INFO,
     plain=RULES["net.cleartext_url"].plain
-    + " It is in a test, fixture, example or docs folder, where addresses are usually test "
-    "data.",
+    + " It is in a test, spec, fixture, example or docs folder or a Ruby test file, where "
+    "addresses are usually test data.",
 )
 
 # Shown as network findings, like net.* (display only; severity and text are unchanged).

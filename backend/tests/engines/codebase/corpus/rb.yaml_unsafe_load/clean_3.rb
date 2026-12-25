@@ -1,7 +1,7 @@
 # SYNTHETIC evaluation snippet for TERVON: invented code, not from any real project.
 
 class Handler
-  def defaults(params)
-    YAML.load('retries: 3')
+  def defaults(request)
+    YAML.load(request.body.read)
   end
 end

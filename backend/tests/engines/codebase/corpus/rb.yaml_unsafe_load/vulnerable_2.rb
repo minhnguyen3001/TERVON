@@ -2,6 +2,6 @@
 
 class Handler
   def import(request)
-    Psych.load(request.body.read)
+    Psych.unsafe_load(request.body.read)
   end
 end

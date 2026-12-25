@@ -57,13 +57,15 @@ runs on your own machine (Docker); there is no public TERVON site. It includes:
   token, openssl and mcrypt DES/RC4/Blowfish/ECB, and the shared families below except JSON
   Web Tokens; a value "not written out" holds a variable or a call; functions are matched by
   lower-case name, unqualified or with a leading `\`; `.phtml` templates are not parsed) and
-  14 on Ruby files (eval, instance_eval, class_eval and module_eval on code not written out,
-  backticks, `%x`, system/exec/spawn, IO.popen and Open3 with one command string built from
-  parts, Marshal.load (not the `Marshal.load(Marshal.dump(x))` deep copy), YAML.load without
-  `permitted_classes:` and YAML.unsafe_load, where/order/find_by_sql/execute and the other
-  Active Record and database query methods with SQL built from parts, VERIFY_NONE and
-  Faraday/HTTParty/rest-client/Excon/Typhoeus verify options set to false, Digest::MD5 and
-  SHA1, and the shared families below; "built from parts" means a `#{...}` interpolation of a
+  14 on Ruby files (eval with no receiver, on Kernel or a binding, and instance_eval,
+  class_eval and module_eval, on code not written out, backticks, `%x`, system/exec/spawn,
+  IO.popen and Open3 with one command string built from parts, Marshal.load (not the
+  `Marshal.load(Marshal.dump(x))` deep copy), YAML.unsafe_load (plain YAML.load is safe by
+  default since Ruby 3.1 and is not reported), where/order/find_by_sql/execute and the other
+  Active Record and database query methods with SQL built from parts, VERIFY_NONE,
+  verify_ssl/ssl_verify_peer/ssl_verifyhost set to false, and `verify: false` in Faraday's
+  `ssl:` options or an HTTP client call's options, Digest::MD5 and SHA1, and the shared
+  families below; "built from parts" means a `#{...}` interpolation of a
   variable or method call, or `+`, `%` or `<<` joining one; methods are matched by name, the
   receiver as written; ERB templates are not parsed; no rule yet for random numbers used as
   secrets in Ruby). The shared families, in each of those languages that has the construct,
@@ -90,17 +92,18 @@ runs on your own machine (Docker); there is no public TERVON site. It includes:
   and `.localhost` names are local), plain `http://` to such a host, other than schema names
   such as www.w3.org, XML parser feature names or an `xmlns` value (INFO), and private IPv4
   addresses, 10/8, 172.16/12 and 192.168/16, as a whole string or an address's host (INFO).
-  An `ftp://` or `telnet://` address in a file under a test, fixture, example or docs
-  folder is listed as INFO (its `.test_path` twin), and so is PHP's rand, mt_rand or uniqid
-  for a token there. It also lists the
+  An `ftp://` or `telnet://` address in a file under a test, spec, fixture, example or docs
+  folder, or in a Ruby test file (`*_spec.rb`, `*_test.rb`, `test_*.rb`), is listed as INFO
+  (its `.test_path` twin), and so is PHP's rand, mt_rand or uniqid for a token there. It also
+  lists the
   packages named in `requirements.txt` (lines pinned with `==`), `package.json` (dependencies
   and devDependencies), `go.mod` (require lines) and `pom.xml` (dependencies, version only
   when written out) as `package` indicators (`ecosystem:name@version`, at most 5,000 and 4 MB
   of names per repository, manifests up to 1 MB; XML with a DTD is refused). This is an
   inventory only: the packages are not checked for known vulnerabilities. The rules table
   (`backend/tervon/engines/codebase/rules.py`) holds 126 rule ids: these 111 security, secret
-  and network rules, 11 `.test_path` twins (the same rule under test, fixture, example or docs
-  folders, listed as INFO) and 4 `code.*` summaries (inventory, dependencies, nothing analysed,
+  and network rules, 11 `.test_path` twins (the same rule under test, spec, fixture, example or
+  docs folders and in Ruby test files, listed as INFO) and 4 `code.*` summaries (inventory, dependencies, nothing analysed,
   skipped). If the isolated codebase child crashes (for example by using more memory than it
   has), the worker runs a binary search over the file list in walk order (each probe runs
   the files up to a point; a crash narrows the search into that part), finds up to 8 files
@@ -127,9 +130,9 @@ call as written, with Python, JavaScript and Go imports resolved and Java classe
 functions and Ruby methods matched by name, do not follow values across lines or files, do not expand C macros
 and miss renamed, indirect or unusually written calls) and can flag legitimate pages,
 placeholder values or code that is fine in its context (for example any java.util.Random, even
-where predictable numbers are fine; under test, fixture, example and docs folders, named so
-anywhere in the path, it is listed as INFO only; every strcpy and sprintf, whatever the sizes,
-also under `#if 0`; or every unsafe.Pointer). TERVON makes no claims about detection accuracy
+where predictable numbers are fine; under test, spec, fixture, example and docs folders, named
+so anywhere in the path, and in Ruby test files, it is listed as INFO only; every strcpy and
+sprintf, whatever the sizes, also under `#if 0`; or every unsafe.Pointer). TERVON makes no claims about detection accuracy
 or performance on real code; the only measured numbers are those of the synthetic evaluation
 below.
 
@@ -236,12 +239,13 @@ written for, not how often they find real vulnerabilities. Measured on 2026-12-2
   tags of the PHP snippets), so it is not a worst case. The synthetic worst cases in the engine
   tests (`backend/tests/engines/codebase/test_engine.py`) are slower; each was run on its own
   in the same child, and the slowest run is given (engine time, peak memory; measured after
-  the Ruby rules were added, host load average 2.1-5.6): Go-heavy 18.4 s; Java-heavy
-  18.7 s (both about 93 MB); C/C++-heavy 20.3 s, 94.1 MB; JS/TS-heavy 21.1 s, 94.0 MB; Python-heavy
-  19.5 s (19.6 s wall), 92.4 MB; PHP-heavy 21.6 s (21.7 s wall), 94.6 MB; Ruby-heavy 22.8 s
-  (22.9 s wall), 93.5 MB; the mixed repository of every language, Ruby included, 16.8 s,
-  140.5 MB; and 1000 Python files of about 49 KB that name every Python rule's trigger words
-  and hold 68 lines of addresses in string literals 22.5 s (22.8 s wall), 140.9 MB.
+  the Ruby rules were added, host load average 2.1-5.6): Go-heavy 19.7 s; Java-heavy
+  19.6 s (both about 93 MB); C/C++-heavy 22.0 s, 94.1 MB; JS/TS-heavy 21.9 s, 94.0 MB;
+  Python-heavy 19.6 s (19.7 s wall), 92.4 MB; PHP-heavy 21.6 s (21.7 s wall), 94.6 MB;
+  Ruby-heavy 23.1 s (23.2 s wall), 95.0 MB; the mixed repository of every language, Ruby
+  included, 17.1 s, 140.7 MB; and 1000 Python files of about 49 KB that name every Python
+  rule's trigger words and hold 68 lines of addresses in string literals 22.5 s (22.8 s
+  wall), 140.9 MB.
   Ruby-heavy and that last one are the closest to the engine's 25 s deadline (raised from 20 s
   when the shared families were added); on a slower or busier machine the files past it are
   counted as `deadline`. To reproduce the 1000-file figure, run the script on

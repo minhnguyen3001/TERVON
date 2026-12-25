@@ -1130,7 +1130,7 @@ def test_php_match_heavy_files_in_strict_child() -> None:
 
 _RUBY_UNIT = b"""# Safe-shaped code that names every rule's trigger words: no 0.0.0.0, [::], '::'
 # or "::" listen address, no interpolation in backticks or %x, no ACCESS-CONTROL- origin set to any
-# with REDENTIALS, no MD5, SHA1, md5 or sha1 digest and no VERIFY_NONE.
+# with REDENTIALS, no MD5, SHA1, md5, sha1, Md5 or Sha1 digest and no VERIFY_NONE.
 class Handler
   def handle(params, conn, http, key, token)
     v = eval('1 + 1')

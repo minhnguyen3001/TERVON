@@ -44,7 +44,7 @@ describe("About page", () => {
     expect(codebase).toContain("ERB templates are not parsed");
     expect(codebase).toContain("servers set to listen on every interface (listed as information only)");
     expect(codebase).toContain("cookies with Secure or HttpOnly turned off and JSON Web Tokens accepted without a signature");
-    expect(codebase).toContain("ftp:// and telnet:// addresses in test, fixture, example or docs folders are listed as information only");
+    expect(codebase).toContain("ftp:// and telnet:// addresses in test, spec, fixture, example or docs folders and Ruby test files are listed as information only");
     // Languages with code rules today are not listed as coming.
     expect(ENGINES_COMING.join(" ")).not.toMatch(/Java|C\+\+|\bC\b|\bGo\b/);
   });
