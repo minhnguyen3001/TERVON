@@ -207,7 +207,7 @@ CASES = [
     ),
     (
         "rust.weak_cipher",
-        _rs("let c = Des::new_from_slice(&key)?;"),
+        _rs("let c = des::Des::new_from_slice(&key)?;"),
         _rs("let c = Aes256::new_from_slice(&key)?;"),
     ),
     (
@@ -268,6 +268,8 @@ DETECTED = [
     (_rs('let o = tokio::process::Command::new("zsh").arg("-c").arg(&cmd).spawn();'), 3),
     (_rs('let o = Command::new("bash").arg("-c").arg(format!("tar xf {}", cmd)).output();'), 3),
     (_rs('let o = Command::new("pwsh").args(["-Command", cmd]).output();'), 3),
+    (_rs('let o = Command::new("bash").arg("-lc").arg(cmd).output();'), 3),
+    (_rs('let o = Command::new("cmd.exe").arg("/C").arg(cmd).output();'), 3),
     (_rs('let o = Command::new("sh").arg("-ec").arg(self.script.clone()).output();'), 3),
     # A call chain's finding is on its first line.
     (_rs("let c = ClientBuilder::new()\n    .danger_accept_invalid_certs(true)\n    .build();"), 3),
@@ -301,7 +303,8 @@ DETECTED = [
     (_rs("let t = TlsConnector::builder().min_protocol_version(Some(Protocol::Sslv3));"), 3),
     (_rs("let c = Cipher::rc4();"), 3),
     (_rs("let c = Cipher::bf_cbc();"), 3),
-    (_rs("let c = TdesEde3::new(&key);"), 3),
+    (_rs("let c = TdesEde3::new(&key);\nuse des::TdesEde3;"), 3),  # a use of the crate
+    (_rs("let c = rc4::Rc4::new(&key);"), 3),
     (_rs("let e = cbc::Encryptor::<Des>::new(&k, &iv);"), 3),
     (_rs("let t = jsonwebtoken::dangerous_insecure_decode::<C>(&token)?;"), 3),
 ]
@@ -352,6 +355,10 @@ NOT_FIRING = [
     _rs("b.set_min_proto_version(None)?;"),
     _rs("let c = Cipher::chacha20_poly1305();"),
     _rs("let d = Descriptor::new(x);"),
+    _rs("let i = Idea::new(title);"),  # a type of the program's own: no idea crate named
+    _rs("let d = Des::new(x);\nuse crate::model::Des;"),
+    _rs('let o = Command::new("powershell").args(["-ExecutionPolicy", "Bypass", "-File", p]);'),
+    _rs('let o = Command::new("powershell").arg("-NonInteractive").arg(path).output();'),
     _rs("let v = Validation::new(Algorithm::HS256);"),
     _rs('// unsafe { x() }; Command::new("sh").arg("-c").arg(cmd); md5::compute(d);'),
     _rs('let s = "unsafe { x() } md5::compute(d)";'),
@@ -377,6 +384,7 @@ NOT_DETECTED = [
     _rs("let c = rustls::ClientConfig::builder().dangerous().with_custom_certificate_verifier(v);"),
     _rs('let c = Config::load();\nlet o = Command::new("sh").arg("-c").arg(Config::cmd());'),
     _rs("let a = Ipv4Addr::UNSPECIFIED;"),
+    _rs('let o = Command::new("sh").arg("-xc").arg(cmd).output();'),  # combined flags not read
 ]
 
 

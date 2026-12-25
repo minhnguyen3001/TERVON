@@ -1437,9 +1437,10 @@ RULES |= {
         Severity.HIGH,
         "CWE-78",
         "Command::new starts a shell (sh, bash, zsh, dash, ksh, fish, cmd, powershell or pwsh, "
-        "also with a path) and, in the same call chain, an arg or args gives it -c (or -lc, "
-        "-Command, /C) followed by an argument that is not written out (it holds a lower-case "
-        "name, or is a format! call that does). The shell reads that text as a command, so if "
+        "also with a path) and, in the same call chain, an arg or args gives it exactly -c, "
+        "-lc, -ec, -Command or /C (any case; combined flags such as -xc are not read) "
+        "followed by an argument that is not written out (it holds a lower-case name, or is a "
+        "format! call that does). The shell reads that text as a command, so if "
         "any part comes from outside, an attacker can change the command or add their own. "
         "Command::new of any other program is not reported.",
         'Run the program itself, Command::new("git").arg("log").arg(r), so no shell reads '
@@ -1554,7 +1555,8 @@ RULES |= {
         "CWE-327",
         "A weak cipher or ECB mode is used: OpenSSL's Cipher::des_*, rc2_*, rc4, bf_*, "
         "cast5_*, idea_* or seed_* or any *_ecb cipher, a function of a RustCrypto Des, "
-        "TdesEde2, TdesEde3, TdesEee2, TdesEee3, Rc2, Rc4, Blowfish, Cast5 or Idea type, or "
+        "TdesEde2, TdesEde3, TdesEee2, TdesEee3, Rc2, Rc4, Blowfish, Cast5 or Idea type (with "
+        "its crate in the path, such as des::Des::new, or a use des:: line in the file), or "
         "ecb::Encryptor or Decryptor (or a mode's Encryptor or Decryptor of one of those "
         "types). These ciphers are broken or too weak, and ECB shows patterns in the data.",
         "Use an authenticated cipher such as AES-GCM (aes-gcm, Cipher::aes_256_gcm()) or "

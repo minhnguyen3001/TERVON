@@ -19,10 +19,13 @@ SQL joined with `+` or `push_str`, functions imported by name (`use md5::compute
 (`Config::cmd()`), `unsafe fn`, `unsafe impl` and unsafe code inside a macro, rustls custom
 certificate verifiers (`dangerous().with_custom_certificate_verifier`), ring's
 `SHA1_FOR_LEGACY_USE_ONLY`, HMAC with MD5 or SHA-1, `Ipv4Addr::UNSPECIFIED` outside a bind or
-socket address call, cookie flags left out, settings read from files (Rocket.toml), random
+socket address call, combined shell flags (`sh -xc`), a RustCrypto cipher type named without
+its crate in the path or a `use des::` (or rc2::, rc4::, blowfish::, cast5::, idea::) line,
+cookie flags left out, settings read from files (Rocket.toml), random
 numbers used as secrets (no rule yet), and test code inline in a file (`#[cfg(test)] mod
 tests` is not a test folder).
-Known false positives: any lower-case name in a format! call counts, also a value already
+Known false positives: Md5:: and Sha1:: functions for uses that are not security (git object
+hashes, checksums); any lower-case name in a format! call counts, also a value already
 checked or quoted, and a path's lower-case segment among a macro's tokens (`format!("{}",
 Table::name())`); every query, execute, prepare and the other query methods on any receiver
 count when given format!; `set_verify(SslVerifyMode::NONE)` counts in a file that names
@@ -72,6 +75,7 @@ class _File(FileSteps):
         super().__init__(root, source, budget)
         self.credentials: bool | None = None
         self.client: bool | None = None
+        self.crates: dict[bytes, bool] = {}  # whether the file uses each cipher crate
 
 
 def _head(node: Node | None, source: bytes, n: int = 200) -> bytes:
@@ -232,7 +236,8 @@ def _sql(f: _File, hit: Node, source: bytes) -> bool:
 _SHELLS = frozenset(
     b"sh bash zsh dash ksh fish cmd cmd.exe powershell powershell.exe pwsh pwsh.exe".split()
 )
-_FLAG = re.compile(rb"-[a-z]*c[a-z]*|/c", re.IGNORECASE)  # -c, -lc, -ec, -Command, /C
+# Exact (any case): `-xc` and other combined flags are not read; -ExecutionPolicy is not -c.
+_FLAGS = frozenset({b"-c", b"-lc", b"-ec", b"-command", b"/c"})
 
 
 def _elements(f: _File, node: Node | None, source: bytes) -> list[Node]:
@@ -288,7 +293,7 @@ def _shell(f: _File, hit: Node, source: bytes) -> bool:
             items += _elements(f, _first(call), source)
     for i, item in enumerate(items):
         flag = _plain(_unwrap(item, source), source)
-        if flag is not None and len(flag) <= 32 and _FLAG.fullmatch(flag):
+        if flag is not None and flag.lower() in _FLAGS:
             return any(_value_in(f, later) for later in items[i + 1 :])
     return False
 
@@ -336,16 +341,28 @@ def _weak_hash(f: _File, hit: Node, source: bytes) -> bool:
     return last in (b"md5", b"Md5", b"Sha1")
 
 
-_WEAK_TYPES = frozenset(
-    b"Des TdesEde2 TdesEde3 TdesEee2 TdesEee3 Rc2 Rc4 Blowfish BlowfishLE Cast5 Idea".split()
-)
+_CRATES = {  # RustCrypto type: its crate
+    b"Des": b"des",
+    b"TdesEde2": b"des",
+    b"TdesEde3": b"des",
+    b"TdesEee2": b"des",
+    b"TdesEee3": b"des",
+    b"Rc2": b"rc2",
+    b"Rc4": b"rc4",
+    b"Blowfish": b"blowfish",
+    b"BlowfishLE": b"blowfish",
+    b"Cast5": b"cast5",
+    b"Idea": b"idea",
+}
+_WEAK_TYPES = frozenset(_CRATES)
 _WEAK_OPENSSL = re.compile(rb"(?:des|rc2|rc4|bf|cast5|idea|seed)(?:_|$)")
 _WORDS = re.compile(rb"\w+")
 
 
 def _weak_cipher(f: _File, hit: Node, source: bytes) -> bool:
     """openssl Cipher::des_*, rc2, rc4, bf_*, cast5_*, idea_*, seed_* or any *_ecb, a RustCrypto
-    DES, triple DES, RC2, RC4, Blowfish, CAST5 or IDEA type's function, or ecb::Encryptor
+    DES, triple DES, RC2, RC4, Blowfish, CAST5 or IDEA type's function (its crate in the path,
+    `des::Des::new`, or `use des::` in the file), or ecb::Encryptor
     (or a mode's Encryptor/Decryptor of one of those types)."""
     if _kind(hit) != "path":
         return False
@@ -354,8 +371,13 @@ def _weak_cipher(f: _File, hit: Node, source: bytes) -> bool:
     if last == b"Cipher":
         name = _name(hit, source)
         return _WEAK_OPENSSL.match(name) is not None or name.endswith(b"_ecb")
-    if last in _WEAK_TYPES:
-        return True
+    if last in _WEAK_TYPES:  # only with its crate in the path or a `use` of it in the file
+        crate = _CRATES[last]
+        if f"{crate.decode()}::".encode() in path.split(b"<")[0]:
+            return True
+        if crate not in f.crates:
+            f.crates[crate] = b"use " + crate + b"::" in source  # once per crate per file
+        return f.crates[crate]
     if b"<" not in path:
         return False
     outer, _, args = path.partition(b"<")
